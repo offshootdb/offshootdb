@@ -1,0 +1,369 @@
+# The long work (contracts A9). It runs when the repository variable NIGHTLY is "on", or by hand.
+# The lab job also needs the variable LAB_RUNNER to be "on".
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # `bash` turns on pipefail, so a failure piped into `tee` still fails its step.
+    shell: bash
+
+env:
+  # The version recorded in docs/decisions/M01-S1.md.
+  CARGO_FUZZ_VERSION: 0.13.2
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  plan:
+    if: vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      groups: ${{ steps.list.outputs.groups }}
+      suites: ${{ steps.list.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # First, so the report job has its script even when nothing below compiles.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-script
+          path: .github/scripts/nightly-issue.sh
+          overwrite: true
+      - run: rustup toolchain install
+      - name: Fuzz target groups and crash suites
+        id: list
+        run: |
+          groups=$(cargo xtask nightly groups)
+          suites=$(cargo xtask nightly suites)
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: plan
+    if: needs.plan.outputs.groups != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust, stable and the dated nightly of fuzz/
+        run: |
+          rustup toolchain install
+          cd fuzz && rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-fuzz
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            fuzz/target
+          key: nightly-fuzz-${{ matrix.group }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+          restore-keys: nightly-fuzz-${{ matrix.group }}-
+      - name: cargo-fuzz
+        run: |
+          if [ "$(cargo fuzz --version 2>/dev/null)" != "cargo-fuzz $CARGO_FUZZ_VERSION" ]; then
+            cargo install --locked --force cargo-fuzz --version "$CARGO_FUZZ_VERSION"
+          fi
+      - name: One hour of fuzzing
+        timeout-minutes: 90
+        env:
+          GROUP: ${{ matrix.group }}
+        run: cargo xtask nightly fuzz --group "$GROUP" --secs 3600 2>&1 | tee "$RUNNER_TEMP/nightly.log"
+      - name: Keep the log and the inputs
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-fuzz-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/nightly.log
+            fuzz/artifacts
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          JOB: fuzz ${{ matrix.group }}
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect "$JOB" "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-fuzz-${{ matrix.group }}
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  crash:
+    needs: plan
+    if: needs.plan.outputs.suites != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: nightly-crash-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: nightly-crash-
+      - name: 20,000 new seeds
+        timeout-minutes: 330
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          start=$((GITHUB_RUN_NUMBER * 20000))
+          echo "seeds: $start to $((start + 19999)) of suite $SUITE" | tee "$RUNNER_TEMP/nightly.log"
+          cargo xtask sim "$SUITE" --seeds 20000 --start "$start" 2>&1 | tee -a "$RUNNER_TEMP/nightly.log"
+      - name: Keep the log
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-crash-${{ matrix.suite }}
+          path: ${{ runner.temp }}/nightly.log
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          JOB: crash ${{ matrix.suite }}
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect "$JOB" "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-crash-${{ matrix.suite }}
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  slow:
+    if: vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: nightly-slow-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: nightly-slow-
+      - name: Slow tests
+        timeout-minutes: 210
+        run: cargo xtask nightly slow 2>&1 | tee "$RUNNER_TEMP/nightly.log"
+      - name: Keep the log
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-slow
+          path: ${{ runner.temp }}/nightly.log
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect slow "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-slow
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  miri:
+    if: vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust, stable and the dated nightly with Miri
+        run: |
+          rustup toolchain install
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component miri,rust-src
+      - name: Miri
+        timeout-minutes: 150
+        run: cargo xtask nightly miri 2>&1 | tee "$RUNNER_TEMP/nightly.log"
+      - name: Keep the log
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-miri
+          path: ${{ runner.temp }}/nightly.log
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect miri "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-miri
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  asan:
+    if: vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust, stable and the dated nightly
+        run: |
+          rustup toolchain install
+          cd fuzz && rustup toolchain install
+      - name: AddressSanitizer
+        timeout-minutes: 150
+        run: cargo xtask nightly asan 2>&1 | tee "$RUNNER_TEMP/nightly.log"
+      - name: Keep the log
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-asan
+          path: ${{ runner.temp }}/nightly.log
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect asan "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-asan
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  lab:
+    # Only main may use the lab machine.
+    if: >-
+      (vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch')
+      && vars.LAB_RUNNER == 'on' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, lab]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Keeps the machine's own files in lab/machine, which are never committed.
+          clean: false
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Lab runs
+        timeout-minutes: 690
+        env:
+          # The runs to repeat, separated by spaces.
+          LAB_RUNS: ${{ vars.LAB_RUNS || 'baseline' }}
+        # The log stays outside the checkout: a file there would mark the results as dirty.
+        run: |
+          for run in $LAB_RUNS; do
+            cargo xtask lab "$run"
+          done 2>&1 | tee "$RUNNER_TEMP/nightly.log"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-lab-results
+          path: lab/results
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Keep the log
+        if: failure()
+        id: data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-data-lab
+          path: ${{ runner.temp }}/nightly.log
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Write the report
+        if: failure()
+        env:
+          URL: ${{ steps.data.outputs.artifact-url }}
+        run: bash .github/scripts/nightly-issue.sh collect lab "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-report-lab
+          path: ${{ runner.temp }}/report
+          overwrite: true
+
+  report:
+    needs: [plan, fuzz, crash, slow, miri, asan, lab]
+    if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-script
+          path: script
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-report-*
+          path: reports
+      - name: Open or comment on the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN: ${{ needs.plan.result }}
+          FUZZ: ${{ needs.fuzz.result }}
+          CRASH: ${{ needs.crash.result }}
+          SLOW: ${{ needs.slow.result }}
+          MIRI: ${{ needs.miri.result }}
+          ASAN: ${{ needs.asan.result }}
+          LAB: ${{ needs.lab.result }}
+        run: |
+          mkdir -p reports
+          printf 'Run: %s\n' "$RUN_URL" > reports/run.md
+          printf '%s: %s\n' plan "$PLAN" fuzz "$FUZZ" crash "$CRASH" slow "$SLOW" \
+            miri "$MIRI" asan "$ASAN" lab "$LAB" > reports/results.txt
+          bash script/nightly-issue.sh report reports
