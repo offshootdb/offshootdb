@@ -25,11 +25,27 @@ pub struct Faults {
 impl Faults {
     /// Nothing goes wrong.
     pub fn none() -> Faults {
-        unimplemented!("M01-S5")
+        Faults {
+            torn_writes: false,
+            reorder_unsynced: false,
+            drop_unsynced: false,
+            sync_error_rate: 0.0,
+            read_error_rate: 0.0,
+            bit_flip_rate: 0.0,
+            disk_full_at: None,
+            short_reads: false,
+            lost_renames: false,
+        }
     }
 
     /// Everything a crash can do, and no errors while running.
     pub fn crashes() -> Faults {
-        unimplemented!("M01-S5")
+        Faults {
+            torn_writes: true,
+            reorder_unsynced: true,
+            drop_unsynced: true,
+            lost_renames: true,
+            ..Faults::none()
+        }
     }
 }
