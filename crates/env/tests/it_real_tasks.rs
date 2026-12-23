@@ -1,0 +1,331 @@
+//! Background tasks on real threads. Every wait has a deadline far beyond what it needs, so a
+//! lost wake shows as `Timeout` and not as a hang.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
+use base::{Error, Result};
+use env::{Env, Mono, RealOptions, Step, TaskHandle, real_with, task_fn};
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const SECOND: u64 = 1_000_000_000;
+
+/// An `Env` with a data folder of its own, removed afterwards.
+struct Machine {
+    env: Env,
+    dir: PathBuf,
+}
+
+impl Machine {
+    fn new() -> Machine {
+        Machine::with(RealOptions::default())
+    }
+
+    fn with(opts: RealOptions) -> Machine {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "env-tasks-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(name);
+        let (env, _) = real_with(&dir, opts).unwrap();
+        Machine { env, dir }
+    }
+
+    /// The moment `nanos` from now.
+    fn after(&self, nanos: u64) -> Mono {
+        Mono(self.env.clock.mono().0 + nanos)
+    }
+
+    fn wait(&self, mut ready: impl FnMut() -> bool) -> Result<()> {
+        let deadline = self.after(20 * SECOND);
+        self.env.tasks.wait_until(&mut ready, Some(deadline))
+    }
+
+    fn spawn(&self, step: impl FnMut() -> Result<Step> + Send + 'static) -> TaskHandle {
+        self.env.tasks.spawn(task_fn("test", step))
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// 1,000 times: ask a sleeping task for one thing, wake it and wait for the answer.
+fn ping_pong(idle: fn(Mono) -> Step) {
+    let machine = Machine::new();
+    let asked = Arc::new(AtomicU64::new(0));
+    let answered = Arc::new(AtomicU64::new(0));
+    let far = machine.after(3600 * SECOND);
+    let task = {
+        let (asked, answered) = (asked.clone(), answered.clone());
+        machine.spawn(move || {
+            let want = asked.load(Ordering::Acquire);
+            if answered.load(Ordering::Relaxed) < want {
+                answered.store(want, Ordering::Release);
+                return Ok(Step::Worked);
+            }
+            // Room for a wake to arrive between the look above and the sleep.
+            for _ in 0..want % 64 {
+                std::thread::yield_now();
+            }
+            Ok(idle(far))
+        })
+    };
+    for round in 1..=1_000 {
+        asked.store(round, Ordering::Release);
+        machine.env.tasks.wake(task.id());
+        machine
+            .wait(|| answered.load(Ordering::Acquire) == round)
+            .unwrap_or_else(|error| panic!("round {round}: {error}"));
+    }
+    task.stop().unwrap();
+}
+
+#[test]
+fn a_thousand_wakes_of_an_idle_task_are_all_heard() {
+    ping_pong(|_| Step::Idle);
+}
+
+#[test]
+fn a_thousand_wakes_of_a_task_with_a_timer_are_all_heard() {
+    ping_pong(Step::IdleUntil);
+}
+
+#[test]
+fn stop_during_a_long_sleep_returns_within_a_second() {
+    for idle in [Step::Idle, Step::IdleUntil(Mono(u64::MAX))] {
+        let machine = Machine::new();
+        let asleep = Arc::new(AtomicBool::new(false));
+        let seen = asleep.clone();
+        let task = machine.spawn(move || {
+            seen.store(true, Ordering::Release);
+            Ok(idle)
+        });
+        // `Idle` wakes nobody, so look until the step has run, and give it time to sleep.
+        while !asleep.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!task.is_done());
+        let start = machine.env.clock.mono();
+        task.stop().unwrap();
+        let took = machine.env.clock.mono().0 - start.0;
+        assert!(took < SECOND, "stop took {took} ns");
+    }
+}
+
+#[test]
+fn a_timer_wakes_its_task_without_a_wake() {
+    let machine = Machine::new();
+    let steps = Arc::new(AtomicU64::new(0));
+    let counted = steps.clone();
+    let clock = machine.env.clock.clone();
+    let start = clock.mono();
+    let task = machine.spawn(move || {
+        if counted.fetch_add(1, Ordering::Relaxed) < 3 {
+            return Ok(Step::IdleUntil(Mono(clock.mono().0 + SECOND / 100)));
+        }
+        Ok(Step::Done)
+    });
+    machine.wait(|| task.is_done()).unwrap();
+    assert_eq!(steps.load(Ordering::Relaxed), 4);
+    let took = machine.env.clock.mono().0 - start.0;
+    assert!(took >= 3 * SECOND / 100, "three sleeps took {took} ns");
+    task.stop().unwrap();
+}
+
+#[test]
+fn a_panicking_task_fails_every_waiter() {
+    let machine = Machine::new();
+    let go = Arc::new(AtomicBool::new(false));
+    let told = go.clone();
+    let task = machine.env.tasks.spawn(task_fn("boom", move || {
+        assert!(!told.load(Ordering::Acquire), "the planned panic");
+        Ok(Step::Idle)
+    }));
+    let dead = Err(Error::Io {
+        op: "task",
+        path: "boom".into(),
+        kind: ErrorKind::Other,
+    });
+    std::thread::scope(|scope| {
+        let waiters: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| machine.wait(|| false)))
+            .collect();
+        std::thread::sleep(Duration::from_millis(20));
+        go.store(true, Ordering::Release);
+        machine.env.tasks.wake(task.id());
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), dead);
+        }
+    });
+    // Later waits too, whatever they wait for.
+    assert_eq!(machine.wait(|| true), dead);
+    assert!(task.is_done());
+    machine.env.tasks.wake(task.id());
+    assert_eq!(task.stop(), dead);
+}
+
+#[test]
+fn a_task_that_panics_as_it_is_dropped_fails_the_waiters() {
+    struct Boom;
+    impl Drop for Boom {
+        fn drop(&mut self) {
+            panic!("the planned panic");
+        }
+    }
+    let machine = Machine::new();
+    let boom = Boom;
+    let task = machine.spawn(move || {
+        let _kept = &boom;
+        Ok(Step::Done)
+    });
+    let result = machine.wait(|| false);
+    assert!(
+        matches!(result, Err(Error::Io { op: "task", .. })),
+        "{result:?}"
+    );
+    assert_eq!(task.stop(), result);
+}
+
+#[test]
+fn a_failed_step_ends_the_task_and_stop_returns_its_error() {
+    let machine = Machine::new();
+    let steps = Arc::new(AtomicU64::new(0));
+    let counted = steps.clone();
+    let task = machine.spawn(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Err(Error::DiskFull)
+    });
+    machine.wait(|| task.is_done()).unwrap();
+    machine.env.tasks.wake(task.id());
+    assert_eq!(task.stop(), Err(Error::DiskFull));
+    assert_eq!(steps.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn sixteen_waiters_on_one_task_all_return() {
+    let machine = Machine::new();
+    let count = Arc::new(AtomicU64::new(0));
+    let counted = count.clone();
+    let task = machine.spawn(move || {
+        Ok(if counted.fetch_add(1, Ordering::Release) + 1 < 1_600 {
+            Step::Worked
+        } else {
+            Step::Done
+        })
+    });
+    std::thread::scope(|scope| {
+        for waiter in 1..=16 {
+            let (machine, count) = (&machine, &count);
+            scope.spawn(move || {
+                machine
+                    .wait(|| count.load(Ordering::Acquire) >= waiter * 100)
+                    .unwrap_or_else(|error| panic!("waiter {waiter}: {error}"));
+            });
+        }
+    });
+    task.stop().unwrap();
+}
+
+#[test]
+fn a_passed_deadline_is_a_timeout() {
+    let machine = Machine::new();
+    let tasks = &machine.env.tasks;
+    let wait = |nanos| tasks.wait_until(&mut || false, Some(machine.after(nanos)));
+    assert_eq!(wait(0), Err(Error::Timeout));
+    let start = machine.env.clock.mono();
+    assert_eq!(wait(SECOND / 20), Err(Error::Timeout));
+    assert!(machine.env.clock.mono().0 - start.0 >= SECOND / 20);
+    // Also while a task keeps working, so that no sleep is ever reached.
+    let task = machine.spawn(|| Ok(Step::Worked));
+    assert_eq!(wait(SECOND / 20), Err(Error::Timeout));
+    task.stop().unwrap();
+    // A condition that holds already wins over the deadline.
+    assert_eq!(tasks.wait_until(&mut || true, Some(Mono(0))), Ok(()));
+}
+
+#[test]
+fn dropping_the_handle_ends_the_task() {
+    let machine = Machine::new();
+    let alive = Arc::new(());
+    let held = alive.clone();
+    let task = machine.spawn(move || {
+        let _kept = &held;
+        Ok(Step::Worked)
+    });
+    drop(task);
+    // The drop joined the thread, and the thread dropped the task.
+    assert_eq!(Arc::strong_count(&alive), 1);
+}
+
+#[test]
+fn a_task_may_drop_its_own_handle() {
+    let machine = Machine::new();
+    let own: Arc<Mutex<Option<TaskHandle>>> = Arc::default();
+    let steps = Arc::new(AtomicU64::new(0));
+    let (slot, counted) = (own.clone(), steps.clone());
+    let task = machine.spawn(move || {
+        match slot.lock().unwrap().take() {
+            // Waiting for its own thread here would never end.
+            Some(handle) => drop(handle),
+            None => return Ok(Step::Worked),
+        }
+        counted.fetch_add(1, Ordering::Release);
+        Ok(Step::Worked)
+    });
+    *own.lock().unwrap() = Some(task);
+    machine.wait(|| steps.load(Ordering::Acquire) == 1).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(steps.load(Ordering::Acquire), 1, "stepped after its stop");
+}
+
+#[test]
+fn a_task_without_a_thread_fails_the_waiters() {
+    let machine = Machine::with(RealOptions {
+        task_stack_bytes: 1 << 60,
+        ..RealOptions::default()
+    });
+    let task = machine.spawn(|| Ok(Step::Done));
+    assert!(task.is_done());
+    let result = machine.wait(|| false);
+    assert!(
+        matches!(result, Err(Error::Io { op: "spawn", .. })),
+        "{result:?}"
+    );
+    assert_eq!(task.stop(), result);
+}
+
+#[test]
+fn every_task_has_its_own_id_and_can_wait_for_another() {
+    let machine = Machine::new();
+    let done = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(AtomicBool::new(false));
+    let waiter = {
+        let tasks = machine.env.tasks.clone();
+        let (done, seen) = (done.clone(), seen.clone());
+        machine.spawn(move || {
+            tasks.wait_until(&mut || done.load(Ordering::Acquire), None)?;
+            seen.store(true, Ordering::Release);
+            Ok(Step::Done)
+        })
+    };
+    let worker = {
+        let done = done.clone();
+        machine.spawn(move || {
+            done.store(true, Ordering::Release);
+            Ok(Step::Done)
+        })
+    };
+    assert_ne!(waiter.id(), worker.id());
+    machine.wait(|| seen.load(Ordering::Acquire)).unwrap();
+    waiter.stop().unwrap();
+    worker.stop().unwrap();
+}
