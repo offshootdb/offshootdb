@@ -12,7 +12,8 @@ pub struct RealOptions {
     pub read_threads: usize,
     /// Entries of one `io_uring` ring.
     pub ring_entries: u32,
-    /// The stack of each background task's thread.
+    /// The stack of each background task's thread. 512 KB by default: the server's query workers
+    /// are such tasks (contracts B11).
     pub task_stack_bytes: usize,
 }
 
@@ -22,7 +23,7 @@ impl Default for RealOptions {
             force_pread: false,
             read_threads: 8,
             ring_entries: 64,
-            task_stack_bytes: 256 << 10,
+            task_stack_bytes: 512 << 10,
         }
     }
 }
@@ -40,4 +41,15 @@ pub struct RealInfo {
 pub fn real_with(root: &Path, opts: RealOptions) -> Result<(Env, RealInfo)> {
     let _ = (root, opts);
     Err(Error::NotSupported("M01-S4"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server's query workers are tasks of this `Env`, and contracts B11 gives them 512 KB.
+    #[test]
+    fn a_task_gets_the_stack_of_a_query_worker() {
+        assert_eq!(RealOptions::default().task_stack_bytes, 512 << 10);
+    }
 }
