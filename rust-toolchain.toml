@@ -1,0 +1,5 @@
+# The stable version recorded in docs/decisions/M01-S1.md.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,16 @@
+[package]
+name = "kernels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask check`, CI and the nightly run (contracts A5).
+[package.metadata.check]
+features = []
+miri = []
+mem64 = []
