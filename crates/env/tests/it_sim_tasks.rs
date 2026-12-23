@@ -127,6 +127,8 @@ fn a_seed_gives_the_same_trace_and_seeds_differ() {
         for part in ["\tstep\t", "\twrite\t", "\tclock\t", "\tfault\t"] {
             assert!(first.contains(part), "seed {seed} has no {part:?} line");
         }
+        let odd = first.lines().find(|line| line.split('\t').count() != 9);
+        assert_eq!(odd, None, "seed {seed}: not nine columns");
         traces.insert(first);
     }
     if seeds.len() == 20 {
@@ -525,6 +527,67 @@ fn a_task_that_panics_fails_every_wait() {
     assert_eq!(waited, Err(expected.clone()));
     assert_eq!(sim.run(10), Err(expected.clone()));
     assert_eq!(broken.stop(), Err(expected));
+}
+
+struct PanicsWhenDropped;
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        panic!("planted panic in a drop");
+    }
+}
+
+#[test]
+fn a_task_whose_drop_panics_fails_every_wait() {
+    let sim = Sim::new(1, Faults::none());
+    let env = sim.env();
+    let held = PanicsWhenDropped;
+    let task = env.tasks.spawn(task_fn("dropper", move || {
+        let _held = &held;
+        Ok(Step::Done)
+    }));
+    let expected = Err(Error::Io {
+        op: "task",
+        path: "dropper".into(),
+        kind: ErrorKind::Other,
+    });
+    assert_eq!(env.tasks.wait_until(&mut || false, None), expected);
+    assert_eq!(task.stop(), expected);
+}
+
+/// Handles dropped while a failed test unwinds must not run the others into a second panic, which
+/// would end the whole process.
+#[test]
+fn a_failing_test_with_a_blocked_task_still_ends() {
+    let outcome = catch_unwind(|| {
+        let sim = Sim::new(1, Faults::none());
+        let env = sim.env();
+        let waits = env.clone();
+        let _blocked = env.tasks.spawn(task_fn("blocked", move || {
+            waits.tasks.wait_until(&mut || false, None)?;
+            Ok(Step::Done)
+        }));
+        sim.run(10).unwrap();
+        panic!("{}", "the test failed here");
+    });
+    assert_eq!(text(outcome.unwrap_err()), "the test failed here");
+}
+
+#[test]
+fn only_the_tests_thread_can_call_run() {
+    let sim = Arc::new(Sim::new(1, Faults::none()));
+    let env = sim.env();
+    let answer = Arc::new(Mutex::new(None));
+    let task = {
+        let (sim, answer) = (sim.clone(), answer.clone());
+        env.tasks.spawn(task_fn("runner", move || {
+            *answer.lock().unwrap() = Some(sim.run(1));
+            Ok(Step::Done)
+        }))
+    };
+    all_done(&env, std::slice::from_ref(&task)).unwrap();
+    let answer = answer.lock().unwrap().take().unwrap();
+    assert!(matches!(answer, Err(Error::InvalidArgument(_))));
 }
 
 /// Writes two sectors in one step, with the power cut in between.

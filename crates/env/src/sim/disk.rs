@@ -879,7 +879,8 @@ impl DiskFile for SimFile {
         // `file` is declared first, so it is dropped after the lock is free.
         let Ticket { file, mut reads } = *ticket.downcast::<Ticket>()?;
         let mut state = file.world.lock();
-        let mut failed = None;
+        // A ticket without reads is a call on the disk too.
+        let mut failed = state.check_power().err();
         for read in &mut reads {
             let mut event = Event::new("read", &file.path).at(read.offset, read.buf.len());
             let result = state
@@ -1064,6 +1065,7 @@ mod tests {
         let file = create(&env, "f");
         assert_eq!(file.len(), Ok(0));
         file.write_at(5, b"ab").unwrap();
+        assert_eq!(env.disk.free_bytes(), Ok(UNLIMITED_BYTES - 7));
         assert_eq!(read(&file, 0, 7).unwrap(), b"\0\0\0\0\0ab");
         // Nothing written makes nothing longer.
         file.write_at(100, b"").unwrap();
@@ -1268,6 +1270,61 @@ mod tests {
         }
         assert_eq!(left.first(), Some(&1_000));
         assert_eq!(left.last(), Some(&3_584));
+    }
+
+    #[test]
+    fn a_power_cut_counts_only_the_calls_that_change_the_disk() {
+        let (sim, env) = quiet();
+        let disk = &env.disk;
+        sim.cut_power_after(8);
+        // The eight: two creations, a write, a truncate, both syncs, a rename and a removal.
+        let file = create(&env, "f");
+        disk.create_dir(&path("d")).unwrap();
+        file.write_at(0, b"abc").unwrap();
+        // None of these counts.
+        disk.create_dir(&path("d")).unwrap();
+        create(&env, "f").len().unwrap();
+        disk.list(&DbPath::root()).unwrap();
+        disk.free_bytes().unwrap();
+        read(&file, 0, 3).unwrap();
+        let empty = file.submit_reads(vec![]).unwrap();
+        assert!(file.write_at(u64::MAX, b"x").is_err());
+        assert!(disk.remove(&path("none")).is_err());
+        file.truncate(1).unwrap();
+        file.sync_data().unwrap();
+        disk.sync_dir(&DbPath::root()).unwrap();
+        disk.rename(&path("f"), &path("g")).unwrap();
+        assert_eq!(read(&file, 0, 1).unwrap(), b"a");
+        disk.remove(&path("g")).unwrap();
+
+        let off = Some(Error::ShuttingDown);
+        assert_eq!(file.wait(empty).err(), off);
+        assert_eq!(file.submit_reads(vec![]).err(), off);
+        assert_eq!(read(&file, 0, 1).err(), off);
+        assert_eq!(file.len().err(), off);
+        assert_eq!(file.write_at(0, b"x").err(), off);
+        assert_eq!(file.truncate(0).err(), off);
+        assert_eq!(file.sync_data().err(), off);
+        assert_eq!(disk.open(&path("g"), OpenOpts::default()).err(), off);
+        assert_eq!(disk.list(&DbPath::root()).err(), off);
+        assert_eq!(disk.rename(&path("g"), &path("h")).err(), off);
+        assert_eq!(disk.remove(&path("g")).err(), off);
+        assert_eq!(disk.create_dir(&path("e")).err(), off);
+        assert_eq!(disk.sync_dir(&DbPath::root()).err(), off);
+        assert_eq!(disk.free_bytes().err(), off);
+        assert_eq!(disk.lock(&path("LOCK")).err(), off);
+        assert!(sim.trace().contains("\tpower-cut\t"));
+    }
+
+    #[test]
+    fn the_trace_of_the_next_world_says_what_the_crash_lost() {
+        let lost = (0..50).any(|seed| {
+            let sim = Sim::new(seed, Faults::crashes());
+            create(&sim.env(), "f").write_at(0, &[1; 2_000]).unwrap();
+            let trace = sim.crash().trace();
+            trace.contains("\tcrash-name\t") || trace.contains("\tcrash-write\t")
+        });
+        assert!(lost);
     }
 
     #[test]

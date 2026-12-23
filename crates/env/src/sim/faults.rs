@@ -49,3 +49,31 @@ impl Faults {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crashes_turns_on_every_crash_fault_and_no_error() {
+        let crash_flags = |f: Faults| {
+            [
+                f.torn_writes,
+                f.reorder_unsynced,
+                f.drop_unsynced,
+                f.lost_renames,
+            ]
+        };
+        assert_eq!(crash_flags(Faults::none()), [false; 4]);
+        assert_eq!(crash_flags(Faults::crashes()), [true; 4]);
+        for faults in [Faults::none(), Faults::crashes()] {
+            let rates = [
+                faults.sync_error_rate,
+                faults.read_error_rate,
+                faults.bit_flip_rate,
+            ];
+            assert_eq!(rates, [0.0; 3]);
+            assert_eq!((faults.disk_full_at, faults.short_reads), (None, false));
+        }
+    }
+}
