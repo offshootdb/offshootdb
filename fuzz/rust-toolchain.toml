@@ -1,0 +1,4 @@
+# The dated nightly recorded in docs/decisions/M01-S1.md.
+[toolchain]
+channel = "nightly-2026-12-20"
+profile = "minimal"
