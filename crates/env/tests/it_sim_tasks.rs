@@ -253,7 +253,42 @@ fn a_task_can_wait_for_one_that_waits_for_it_to_go_on() {
     }
 }
 
-/// As on a real machine, a waiter looks again only when a step or a wake says so.
+/// A waiter that passes is news to the others: here nothing else tells the second task that the
+/// first went on, since the first waits again in the same step.
+#[test]
+fn the_end_of_a_wait_is_progress() {
+    for seed in seeds(20) {
+        let sim = Sim::new(seed, Faults::none());
+        let env = sim.env();
+        let (made, went_on, seen) = (flag(), flag(), flag());
+        let first = {
+            let (env, made, went_on) = (env.clone(), made.clone(), went_on.clone());
+            let seen = seen.clone();
+            env.tasks.clone().spawn(task_fn("first", move || {
+                env.tasks.wait_until(&mut || is_set(&made), None)?;
+                set(&went_on);
+                env.tasks.wait_until(&mut || is_set(&seen), None)?;
+                Ok(Step::Done)
+            }))
+        };
+        // The first is inside its wait before there is a second.
+        sim.run(1).unwrap();
+        let second = {
+            let (env, first) = (env.clone(), first.id());
+            env.tasks.clone().spawn(task_fn("second", move || {
+                set(&made);
+                env.tasks.wake(first);
+                env.tasks.wait_until(&mut || is_set(&went_on), None)?;
+                set(&seen);
+                Ok(Step::Done)
+            }))
+        };
+        let handles = [first, second];
+        assert_eq!(all_done(&env, &handles), Ok(()), "seed {seed}");
+    }
+}
+
+/// As on a real machine, a waiter looks again only when something says so.
 #[test]
 fn a_missing_wake_is_found_as_a_deadlock() {
     let outcomes: Vec<bool> = (1..=50).map(|seed| nested(seed, false).is_ok()).collect();
