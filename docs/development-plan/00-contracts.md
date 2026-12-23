@@ -187,7 +187,7 @@ pub struct Metric { pub name: String, pub system: String, pub unit: String, pub 
 
 ### A9. Continuous integration
 
-- `.github/workflows/ci.yml`, on every pull request, on Linux x86_64, Linux aarch64 and macOS: format, clippy, all tests, short fuzz, 200 seeds of every crash suite, golden check, name check, `cargo-deny`. A merge needs all of it green.
+- `.github/workflows/ci.yml`, on every pull request on Linux x86_64 and Linux aarch64, and on every push to `main` on those and macOS: format, clippy, all tests, short fuzz, 200 seeds of every crash suite, golden check, name check, `cargo-deny`. A merge needs all of the pull request's run green.
 - `.github/workflows/nightly.yml`: one hour of fuzzing per target group, 20,000 new crash seeds, slow tests, Miri on the modules that hold `unsafe` pointer code, AddressSanitizer, and the lab regression runs on the self-hosted `lab` runner. A failure opens or updates one issue labelled `nightly`, with the seed or input attached.
 - `cargo-deny` (`deny.toml`) allows Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 and NCSA (fuzzing only). It bans `rocksdb`, `rusqlite`, `duckdb`, `parquet` and `postgres` everywhere except `crates/bench`.
 
