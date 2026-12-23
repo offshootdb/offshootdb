@@ -513,6 +513,23 @@ mod tests {
     }
 
     #[test]
+    fn a_short_completion_goes_on_from_where_it_stopped() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let pipe = handle(File::from(OwnedFd::from(reader)));
+        let rings = rings(4);
+        // The pipe has less than is asked for, so the first completion is short.
+        writer.write_all(b"abc").unwrap();
+        let ticket = submit(&rings, &pipe, vec![read_at(0, 8)]);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| ticket.wait());
+            std::thread::sleep(Duration::from_millis(50));
+            writer.write_all(b"defgh").unwrap();
+            let done = waiting.join().unwrap().unwrap();
+            assert_eq!(&*done[0].buf, b"abcdefgh");
+        });
+    }
+
+    #[test]
     fn completions_that_pread_can_redo_are_told_apart() {
         assert_eq!(judge(5), Outcome::Got(5));
         assert_eq!(judge(0), Outcome::Got(0));

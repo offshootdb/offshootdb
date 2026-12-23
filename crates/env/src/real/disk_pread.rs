@@ -1136,8 +1136,10 @@ mod tests {
                 })
             });
             std::thread::sleep(std::time::Duration::from_millis(50));
-            assert!(!second.is_finished(), "ran while the first was still out");
+            // Looked at now, asserted once the first is free: a panic here would never end.
+            let overlapped = second.is_finished();
             release.send(()).unwrap();
+            assert!(!overlapped, "ran while the first was still out");
             let failed = Err(Error::SyncFailed { path: "d".into() });
             assert_eq!(first.join().unwrap(), failed);
             assert_eq!(second.join().unwrap(), failed);

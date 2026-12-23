@@ -1,5 +1,5 @@
 //! Background tasks on real threads. Every wait has a deadline far beyond what it needs, so a
-//! lost wake shows as `Timeout` and not as a hang.
+//! lost wake shows as a failure and not as a hang.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
@@ -42,8 +42,15 @@ impl Machine {
     }
 
     fn wait(&self, mut ready: impl FnMut() -> bool) -> Result<()> {
-        let deadline = self.after(20 * SECOND);
-        self.env.tasks.wait_until(&mut ready, Some(deadline))
+        let deadline = self.after(10 * SECOND);
+        let result = self.env.tasks.wait_until(&mut ready, Some(deadline));
+        // A waiter whose wake was lost sleeps until the deadline, looks once more, finds its
+        // condition true and succeeds. So success alone proves nothing.
+        if result.is_ok() {
+            let now = self.env.clock.mono();
+            assert!(now < deadline, "slept until the deadline: a wake was lost");
+        }
+        result
     }
 
     fn spawn(&self, step: impl FnMut() -> Result<Step> + Send + 'static) -> TaskHandle {
@@ -96,6 +103,40 @@ fn a_thousand_wakes_of_an_idle_task_are_all_heard() {
 #[test]
 fn a_thousand_wakes_of_a_task_with_a_timer_are_all_heard() {
     ping_pong(Step::IdleUntil);
+}
+
+#[test]
+fn progress_between_a_look_and_the_sleep_is_not_missed() {
+    let machine = Machine::new();
+    let asked = Arc::new(AtomicBool::new(false));
+    let answered = Arc::new(AtomicBool::new(false));
+    let task = {
+        let (asked, answered) = (asked.clone(), answered.clone());
+        machine.spawn(move || {
+            if asked.load(Ordering::Acquire) && !answered.load(Ordering::Relaxed) {
+                answered.store(true, Ordering::Release);
+                return Ok(Step::Worked);
+            }
+            Ok(Step::Idle)
+        })
+    };
+    let mut first = true;
+    let result = machine.wait(|| {
+        if !std::mem::take(&mut first) {
+            return answered.load(Ordering::Acquire);
+        }
+        // The first look says no, and all the work is done before the waiter can sleep.
+        asked.store(true, Ordering::Release);
+        machine.env.tasks.wake(task.id());
+        let limit = machine.after(5 * SECOND);
+        while !answered.load(Ordering::Acquire) {
+            assert!(machine.env.clock.mono() < limit, "the task was not woken");
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        false
+    });
+    assert_eq!(result, Ok(()));
 }
 
 #[test]
@@ -309,11 +350,13 @@ fn every_task_has_its_own_id_and_can_wait_for_another() {
     let done = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(AtomicBool::new(false));
     let waiter = {
-        let tasks = machine.env.tasks.clone();
+        let (tasks, clock) = (machine.env.tasks.clone(), machine.env.clock.clone());
         let (done, seen) = (done.clone(), seen.clone());
+        let deadline = machine.after(5 * SECOND);
         machine.spawn(move || {
-            tasks.wait_until(&mut || done.load(Ordering::Acquire), None)?;
-            seen.store(true, Ordering::Release);
+            tasks.wait_until(&mut || done.load(Ordering::Acquire), Some(deadline))?;
+            // As in `Machine::wait`: success at the deadline means a lost wake.
+            seen.store(clock.mono() < deadline, Ordering::Release);
             Ok(Step::Done)
         })
     };
@@ -325,7 +368,8 @@ fn every_task_has_its_own_id_and_can_wait_for_another() {
         })
     };
     assert_ne!(waiter.id(), worker.id());
-    machine.wait(|| seen.load(Ordering::Acquire)).unwrap();
+    machine.wait(|| waiter.is_done()).unwrap();
+    assert!(seen.load(Ordering::Acquire), "the inner wait lost a wake");
     waiter.stop().unwrap();
     worker.stop().unwrap();
 }
