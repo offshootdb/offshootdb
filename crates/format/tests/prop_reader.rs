@@ -194,18 +194,30 @@ fn random_column(rng: &mut TestRng, ty: ColumnType, rows: usize) -> ColumnVector
     out
 }
 
-/// Turns every number below zero into one above, for bit-packing, which holds none below.
-fn without_negatives(column: &mut ColumnVector) {
+/// Brings random values within what an encoding holds: bit-packing has no number below zero,
+/// and a frame of reference no batch of decimals that spans 2^64.
+fn narrow(column: &mut ColumnVector, encoding: EncodingId) {
+    let positive = encoding == EncodingId::BITPACKED;
     match &mut column.data {
-        ColumnData::I16(values) => values.iter_mut().for_each(|v| *v = (*v).max(!*v)),
-        ColumnData::I32(values) | ColumnData::Date(values) => {
+        ColumnData::I16(values) if positive => {
+            values.iter_mut().for_each(|v| *v = (*v).max(!*v));
+        }
+        ColumnData::I32(values) | ColumnData::Date(values) if positive => {
             values.iter_mut().for_each(|v| *v = (*v).max(!*v));
         }
         ColumnData::I64(values)
         | ColumnData::Time(values)
         | ColumnData::Timestamp(values)
-        | ColumnData::TimestampTz(values) => values.iter_mut().for_each(|v| *v = (*v).max(!*v)),
-        ColumnData::Decimal(values) => values.iter_mut().for_each(|v| *v = (*v).max(!*v)),
+        | ColumnData::TimestampTz(values)
+            if positive =>
+        {
+            values.iter_mut().for_each(|v| *v = (*v).max(!*v));
+        }
+        ColumnData::Decimal(values) if encoding == EncodingId::FRAME => {
+            values
+                .iter_mut()
+                .for_each(|v| *v %= 1_000_000_000_000_000_000);
+        }
         _ => {}
     }
 }
@@ -725,9 +737,7 @@ fn column_for(rng: &mut TestRng, ty: ColumnType, id: EncodingId, rows: usize) ->
                 return constant_column(rng, ty, rows);
             }
             let mut column = random_column(rng, ty, rows);
-            if id == EncodingId::BITPACKED {
-                without_negatives(&mut column);
-            }
+            narrow(&mut column, id);
             column
         })
         .find(|values| try_encode(id, values).is_some())
