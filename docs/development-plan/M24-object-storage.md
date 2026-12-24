@@ -81,10 +81,10 @@ docs/plans/object-storage.md:
 11. Backups. cut() will name cold segments. Compare copying them with only naming them. Default: copy, once per chain of incremental backups, so no backup depends on the live bucket; a restore brings all files back. Also a BackupStore for M14 over the same client: put never replaces, exclusive() is a lease that a dead holder loses.
 12. check, salvage, upgrade (new format level), sys views, health, a full disk (moving files helps), dropped branches, a destroyed key (the object stays, unreadable).
 13. The bill: formulas with named prices for storage, PUT, GET and traffic, for moves, cold reads, repeated merges and backups; a setting that limits requests per month. No price from memory.
-14. Test servers: MinIO and Garage are AGPL and stay out. Default: the simulator, a small HTTP fake in crates/testkit, and a real bucket from the lab machine at night.
+14. Test servers: MinIO and Garage are AGPL and stay out. Default: the simulator, a small HTTP fake in crates/testkit, and a real bucket from the long run on the owner's computer (contracts A9). No rented server waits for it.
 15. A table of at least 15 failures: SQLSTATE, what still works, what ends it. An unreadable cold block is an error, never a missing row.
 
-docs/development-plan/M29-object-storage-tier.md, about ten slices: scaffold with bytes and simulator; client; local page file and cold reads; mover and deletion; picker; waiting; backup store; wiring with crash suite "tier"; lab run; an Owner slice with a real bucket. The proof: a model test with every fault of point 7, where each answer is right or an error, and which catches a planted early removal of the local file; and engine_get, engine_commit, sql_point and gate4-combined with the tier off, on, and on beside cold scans.
+docs/development-plan/M29-object-storage-tier.md, about ten slices: scaffold with bytes and simulator; client; local page file and cold reads; mover and deletion; picker; waiting; backup store; wiring with crash suite "tier"; lab run, in a short rental window of its own (contracts A12); an Owner slice with a real bucket. The proof: a model test with every fault of point 7, where each answer is right or an error, and which catches a planted early removal of the local file; and engine_get, engine_commit, sql_point and gate4-combined with the tier off, on, and on beside cold scans.
 
 Check: `python3 docs/development-plan/tools/check_plan.py --expand M29`, then `python3 docs/development-plan/tools/check_plan.py`, which must end with PLAN CHECK PASSED (documents only otherwise)
 
@@ -149,7 +149,7 @@ The client, the ids and the switch of M29 are fixed, and it can be built after t
 - [ ] Choose the client: the library `object_store` or a small one of our own. Look at the number of new crates, the licences and whether a second cryptography library comes along. Contracts B8 allows only one, so taking the library may mean changing that rule. Default: our own.
 - [ ] Decide on plain data in the bucket. Default: refused for an unencrypted database unless a setting allows it.
 - [ ] Decide on backups. Default: a backup copies cold files too, once.
-- [ ] Choose a provider and a spending limit for the nightly test. Open the account yourself. No session needs its key before M29.
+- [ ] Choose a provider and a spending limit for the test that the long run repeats at night. Open the account yourself. No session needs its key before M29.
 - [ ] Read the first prompt of `M29-object-storage-tier.md` and the one about moving and deleting. Search the repository for five names from them. Each must exist, or an earlier slice must add it.
 - [ ] If anything is unclear, write down your answers so far, paste the prompt with "not signed", and run M24-S1 again.
 

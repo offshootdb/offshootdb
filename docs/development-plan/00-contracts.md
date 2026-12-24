@@ -27,7 +27,7 @@ The repository is `offshootdb/offshootdb` on GitHub, private until Gate 2 passes
 | `crates/bench` | Measuring, rivals (feature `rivals`), gate runs | M02 |
 | `xtask` | Developer commands (A5) | M01 |
 | `fuzz` | cargo-fuzz targets, its own workspace, nightly Rust | M01 |
-| `lab` | Benchmark machine set-up, dataset manifests, rival settings, results | M02 |
+| `lab` | Benchmark machine set-up, window scripts (A12), the long run, dataset manifests, rival settings, results | M02 |
 | `compat` | ORM and driver suites in Python, Node and Java | M12, M13 |
 | `docs` | `format.md`, `storage.md`, `encryption.md`, `backup.md`, results, decisions, this plan | each owner |
 
@@ -134,9 +134,9 @@ pub struct Faults { torn_writes, reorder_unsynced, drop_unsynced, sync_error_rat
 | Regression | `crates/<crate>/tests/regress_<slice>.rs` | A bug found once stays fixed |
 
 - `testkit::seeds(default_count)` gives the seeds to run. `TEST_SEED=<n>` runs one. A failing random test prints the full command that replays it.
-- Fuzz functions run in two ways: on stable Rust inside `xtask check` (the saved corpus plus 20,000 seeded inputs per target, through `crates/<crate>/tests/fuzz_quick.rs`, which a scaffold adds with one test per target calling `testkit::fuzzrun::quick`), and for hours under `cargo-fuzz` every night.
+- Fuzz functions run in two ways: on stable Rust inside `xtask check` (the saved corpus plus 20,000 seeded inputs per target, through `crates/<crate>/tests/fuzz_quick.rs`, which a scaffold adds with one test per target calling `testkit::fuzzrun::quick`), and for hours under `cargo-fuzz` in the long run (A9).
 - A test that needs Linux is marked `#[cfg_attr(not(target_os = "linux"), ignore = "linux only")]`. `xtask check` prints each one it skipped.
-- A test that takes over 60 seconds is marked `#[ignore = "slow"]` and runs at night.
+- A test that takes over 60 seconds is marked `#[ignore = "slow"]` and runs in the long run (A9).
 
 ### A5. Developer commands (`xtask`, M01)
 
@@ -149,10 +149,10 @@ pub struct Faults { torn_writes, reorder_unsynced, drop_unsynced, sync_error_rat
 | `cargo xtask golden <crate> --check` / `--write v<N>` | Compare or add golden files. `--write` refuses to replace an existing version |
 | `cargo xtask linux <command>` | Runs the command in the local Linux VM (io_uring, cgroups) |
 | `cargo xtask mem64 <test>` | On Linux: runs one test in a cgroup with `memory.max=64M` and swap off |
-| `cargo xtask lab <run>` | On the lab machine: `cargo run --release -p bench --features rivals -- run <run>`, which writes a result file (A8) |
+| `cargo xtask lab <run>` | On the machine of a rental window (A12), or small as a rehearsal in the Linux VM: `cargo run --release -p bench --features rivals -- run <run>`, which writes a result file (A8) |
 | `cargo xtask plan` | Checks this plan's files and rebuilds its page |
 
-Each crate's `Cargo.toml` has `[package.metadata.check]` with `features`, `miri` and `mem64` lists. `xtask check`, CI and the nightly run read them, and scaffolds fill them in. The `rivals` feature is checked at night on the lab runner, not in CI.
+Each crate's `Cargo.toml` has `[package.metadata.check]` with `features`, `miri` and `mem64` lists. `xtask check`, CI and the long run read them, and scaffolds fill them in. The `rivals` feature is checked by the long run on the owner's computer (A9), not in CI, whose machines are too small to build it.
 
 ### A6. Settings and switches
 
@@ -174,7 +174,7 @@ Unknown keys are errors. Every setting has a default, a range and a one-line des
 ### A8. Benchmarks and the lab
 
 - Micro-benchmarks: `crates/<crate>/benches/<area>.rs` (`criterion`). They compare two versions on one machine.
-- Lab runs: `cargo xtask lab <run>` on the lab machine only. Each run writes `lab/results/<run>/<date>-<n>.json` with this record (`crates/bench/src/record.rs`):
+- Lab runs: `cargo xtask lab <run>`. A result counts only from "the lab machine", which in this plan means the server rented for that window (A12). The same command at a small scale in the Linux VM is a rehearsal: its record says `virtualised`, so it can never count. Each run writes `lab/results/<run>/<date>-<n>.json` with this record (`crates/bench/src/record.rs`):
 
 ```rust
 pub struct RunRecord { pub run: String, pub started_utc: String, pub commit: String, pub dirty: bool, pub seed: u64, pub machine: Machine, pub systems: Vec<SystemInfo>, pub dataset: DatasetInfo, pub settings: BTreeMap<String, String>, pub metrics: Vec<Metric>, pub notes: Vec<String> }
@@ -182,13 +182,22 @@ pub struct Metric { pub name: String, pub system: String, pub unit: String, pub 
 ```
 
 - `Metric.runs` holds one number per full run: the p99 of that run for a latency, the value itself for anything else.
-- A run with `dirty: true` never counts for a gate. A gate metric needs at least 3 full runs. Latency is measured from the time a request was due, so a stall is not hidden.
+- A run with `dirty: true`, or one started with `--rehearsal`, never counts for a gate. A gate metric needs at least 3 full runs. Latency is measured from the time a request was due, so a stall is not hidden.
+- **A stop never costs finished work.** Every run loops over its full runs, and over its datasets where it has several, through `progress::each_part` (`crates/bench/src/progress.rs`, M02-S2). A finished part is saved with its commit, machine, seed, scale and settings, and is never measured again, whether its number was good or bad. An interrupted part starts from its own beginning. Under any other commit, machine, seed, scale or setting nothing is reused. The record's notes name every stop.
+- **Repeating a finished run** is the owner's decision alone, with a written reason such as a machine that was not quiet: `window-<n>.sh again <run> --reason "<text>"` (A12). It repeats the whole run, never one part of it. The old result files stay, and the gate's decision file names them.
+- **A finding** (a lost commit, a wrong answer, a killed server) is saved with `Progress::finding`. No restart goes past it, and nothing can clear it but a new commit.
+- Speed of two commits is compared only inside one window, on that window's machine: the commit of the last gate against the frozen one. Between windows the machine changes, so their speeds are never compared as if it had not.
 - Rival settings live in `lab/rivals/<system>.md` with a reason for each. Changing one needs the owner.
 
 ### A9. Continuous integration
 
 - `.github/workflows/ci.yml`, on every pull request on Linux x86_64 and Linux aarch64, and on every push to `main` on those and macOS: format, clippy, all tests, short fuzz, 200 seeds of every crash suite, golden check, name check, `cargo-deny`. A merge needs all of the pull request's run green.
-- `.github/workflows/nightly.yml`: one hour of fuzzing per target group, 20,000 new crash seeds, slow tests, Miri on the modules that hold `unsafe` pointer code, AddressSanitizer, and the lab regression runs on the self-hosted `lab` runner. A failure opens or updates one issue labelled `nightly`, with the seed or input attached.
+- **The long run,** `lab/long-run/run.sh` (M02-S9), on the owner's own computer, at night while work is going on: one hour of fuzzing per target group, 20,000 new crash seeds per suite, slow tests in the Linux VM, and the tests of the `rivals` feature. It costs nothing. Each run writes `lab/results/long/<date>-<n>.json` with the commit, the seeds and the outcome of every job.
+- `.github/workflows/nightly.yml`, hosted, once a week and by hand: what the owner's aarch64 computer cannot do. That is, on x86_64, Miri on the modules that hold `unsafe` pointer code, AddressSanitizer, one hour of fuzzing for `format` (its AVX2 paths), and the jobs that later milestones add to this file. Started by hand with `everything`, it also runs all crash suites, fuzz groups and slow tests. "Nightly" in a milestone file means the long run and this workflow together.
+- A failure of either opens or updates one issue labelled `nightly`, with the seed or input attached.
+- **"Long runs green"** in a gate checklist means: the last seven long runs were complete and green, each on seeds of its own, the last of them on the frozen commit, and the workflow was green on that commit too. `lab/long-run/run.sh --proof <commit>` checks the first part.
+- **No machine is ever registered as a self-hosted runner,** and nothing scheduled needs a rented one.
+- **Cost of the workflow:** hosted Linux x86_64 cost 0.006 dollars a minute on 24 December 2026, and a free plan included 12 dollars a month. A weekly run is estimated at 2 to 3 dollars once all jobs exist, so at most about 14 dollars a month beside the checks of pull requests. M01-S1 set the limit at 20 dollars.
 - `cargo-deny` (`deny.toml`) allows Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 and NCSA (fuzzing only). It bans `rocksdb`, `rusqlite`, `duckdb`, `parquet` and `postgres` everywhere except `crates/bench`.
 
 ### A10. Decisions and documents
@@ -198,6 +207,29 @@ Each slice records its choices in `docs/decisions/<slice>.md` (for example `docs
 ### A11. Git
 
 One branch and one worktree per slice: `git worktree add ../offshootdb-m05-s4 -b m05-s4`. Commits are small, start with the slice id (`M05-S4: group commit`), and pass the tests of the crates they touch. Each slice becomes one pull request, opened by the person running it.
+
+### A12. Rental windows
+
+No server is rented outside a window. A window is one rented machine, one frozen commit and one script.
+
+| Window | For | Machine | Slices that need it | Script, written in |
+|---|---|---|---|---|
+| 1 | Gate 1 | CPU server | M02-S1, M02-S7, M04-S6 | `lab/window/window-1.sh`, M02-S9 |
+| 2 | Gate 2 | CPU server whose power can be cut from outside | M09-S6 | `lab/window/window-2.sh`, M09-S9 |
+| 3 | Gate 3 | CPU server, and for some hours a virtual machine near Neon | M17-S6 | `lab/window/window-3.sh`, M17-S9 |
+| 4 | Gate 4 | CPU server | M20-S4 | `lab/window/window-4.sh`, M20-S6 |
+| 5 | First run on a real card | Virtual or whole x86_64 machine with one whole NVIDIA card | M21-S11 | `lab/window/window-5.sh`, M21-S9 |
+| 6 | Gate 5 | Whole x86_64 machine with one NVIDIA card on 16 lanes | M22-S3 | `lab/window/window-6.sh`, M22-S6 |
+
+- **CPU server:** x86_64, not shared, at least 8 physical cores with AVX2, 64 GB of RAM, two local NVMe drives of which one has 1.5 TB free, billed by the hour until it is deleted. Each window may use another model. Inside a window the machine never changes.
+- **Ready to rent.** The slice that rents starts with a list under that name. Nobody rents before every box is ticked. It always holds: all code merged; the rehearsal passed on the commit that will run; the set-up tried on x86_64; the planted faults of that gate caught; limits, choices and rival settings read; the commit frozen; price, stock and the way to stop paying looked up that day.
+- **Script.** `window-<n>.sh` holds only the list of steps, each with its command, its small command for the rehearsal, and its result files. `lab/window/kit.sh` runs on the owner's computer (bash 3.2) and `lab/window/server.sh` on the server, as a systemd unit that goes on after a lost connection and after a reboot. Three kinds of step: `step` runs on the server, `hold` waits for `sign <name>` from the owner, `laptop` runs on the owner's computer.
+- **Commands** of `window-<n>.sh`: `rehearse`, `start`, `status`, `watch`, `sign <name>`, `again <run> --reason <text>`, `fetch`, `close`. `start` can be given again at any time and goes on where the last one stopped. It refuses a commit that is not on `main`, a changed working tree, and a commit without a passed rehearsal.
+- **Code** reaches the server as a `git bundle` over ssh. No key of the repository, of the provider or of any account is stored there. One exception: during its one step the Neon key of window 3 lies in memory, below `/run`, on the virtual machine near Neon.
+- **Ledger.** The server writes one line per finished step: commit, command, exit code, start, end, SHA-256 of each result file. A finished step never runs again on that commit, unless the owner says so with `again` (A8). Steps that only prepare the machine count for every commit on it. A failed step stops the window and says why; nothing is tried again by itself. After a finding (A8) no later gate step runs.
+- **Safe to delete.** `watch` copies results and evidence to the owner's computer and compares every SHA-256. Only when all steps are finished, all copies are equal and no finding has its evidence still on the server does it print `SAFE TO DELETE`. The script never deletes a server. The owner does, and `close` asks for it and records the hours.
+- **Order inside a window:** machine check, then what is cheap and may fail, then the long runs. A run that failed or was interrupted by the machine goes on. A gate that failed does not: every run is repeated on the new commit, in a new window.
+- **What the owner has to see** (row counts and sizes from other tools, disk traffic, memory limits) is written by the script to `lab/window/state/<n>/evidence/` on the owner's computer, with the command above each output. That folder is never committed.
 
 ## Part B. Shared contracts
 
@@ -593,8 +625,8 @@ Versions are the newest on 23 December 2026. The scaffold that adds a crate pins
 | PostgreSQL 18's stop word lists (data) | `search`, if the owner agrees in M19-S2 | PostgreSQL Licence |
 | Tests and tools only: `proptest`, `criterion`, `loom`, `libfuzzer-sys`, `rand_chacha`, `sqllogictest`, `cargo-deny`, `cargo-fuzz` | | permissive |
 | Benchmarks only: `rocksdb`, `rusqlite`, `duckdb`, `parquet`, `postgres` | `bench` | permissive |
-| Benchmarks only, if the owner agrees in M02-S1: `serde_json`, `arrow-array`, `arrow-buffer`, `arrow-schema`, `aws-lc-rs` (dataset checksums) | `bench` | permissive |
-| Separate programs on the lab machine, never linked, if the owner agrees in M17-S1 and M20-S1: ClickHouse, Valkey or Redis, LMDB, Dolt, Doltgres, Neon (hosted), pgvector | | the owner checks each |
+| Benchmarks only, if the owner agrees in M02-S8: `serde_json`, `arrow-array`, `arrow-buffer`, `arrow-schema`, `aws-lc-rs` (dataset checksums) | `bench` | permissive |
+| Separate programs on the machine of a window (A12), never linked, if the owner agrees in M17-S1 and M20-S1: ClickHouse, Valkey or Redis, LMDB, Dolt, Doltgres, Neon (hosted), pgvector | | the owner checks each |
 
 Anything else needs the owner's yes first, with its purpose, licence and size.
 
@@ -604,9 +636,12 @@ Anything else needs the owner's yes first, with its purpose, licence and size.
 |---|---|---|
 | M02-S2 | M01-S2 | The workspace, `crates/bench`, `Batch` |
 | M02-S5 | M01-S3 | Key encoding |
-| M02-S7 | M01-S7 | `cargo xtask lab` |
+| M02-S9 | M01-S7 | `cargo xtask lab`, `cargo xtask nightly` |
+| M02-S1 | M04-S2, M04-S3, M04-S4, M04-S5 | Everything window 1 runs, so the server is rented once |
 | M03-S3 | M01-S7 | `xtask check`, fuzz workspace |
-| M04-S1 | M02-S2, M02-S5, M02-S6 | Records, rivals, measuring |
+| M04-S1 | M02-S2, M02-S5, M02-S6 | Records, rivals, measuring. Not the signature of M02-S7 |
+| M04-S3 | M02-S4 | Manifests of the approved datasets |
+| M04-S6 | M02-S7 | Signed rivals, before any number of Gate 1 counts |
 | M15-S3 | M13-S9 | Write paths of `RETURNING` and `ON CONFLICT` |
 | M15-S6 | M13-S2, M13-S3, M13-S10 | Rows of `pg_policy`, `pg_get_expr`, the visibility hook of `run_changes` |
 | M16-S1 | M13-S1 | Virtual tables |
@@ -622,7 +657,7 @@ Anything else needs the owner's yes first, with its purpose, licence and size.
 6. **PostgreSQL 18** is the version whose behaviour we match.
 7. **Added to the spec:** TLS, SCRAM sign-in, roles and grants (M12); integrity checker, metrics, upgrades and packaging (M16).
 8. **A block body is encrypted whole,** so a point read decrypts one block of about 64 KB. M08 measures the cost.
-9. **Lab machine:** a rented x86_64 Linux server with local NVMe. An NVIDIA machine is rented only for M21 and M22, and a small virtual machine near Neon's region for a day or two in M17-S6.
+9. **Lab machine:** a rented x86_64 Linux server with local NVMe, only in the windows of A12 (owner, 24 December 2026). An NVIDIA machine is rented twice, in M21-S11 and M22-S3, each time after the tests with the mock have passed, and a virtual machine near Neon's region for some hours in M17-S6. Building stops while a gate is open, as spec section 9 asks. No slice of the next phase starts early.
 10. **BranchBench:** the address in spec section 9 now holds the benchmark's second version. Gate 3 means commit `22dda59ca82da43dc56a2461568fd52a914523a2`. The repository showed no licence on 23 December 2026, so the owner asks its authors for permission first.
 
 ## Part C. Rules every slice follows
@@ -633,7 +668,7 @@ Anything else needs the owner's yes first, with its purpose, licence and size.
 
 **C3. Milestone shape.** A design slice and an owner sign-off when new bytes or a big choice are involved, then one scaffold slice, then stages of parallel slices that each fill only files they own, then at most one wiring slice, then owner work. Two slices in one stage never list the same file.
 
-**C4. Three kinds of slice.** **Build:** a Claude session writes code and its tests. **Owner:** a person does the checklist; the prompt only records the result. **Gate:** an Owner slice whose checklist is a measured run on the lab machine and a decision to go on or stop.
+**C4. Three kinds of slice.** **Build:** a Claude session writes code and its tests. **Owner:** a person does the checklist; the prompt only records the result. **Gate:** an Owner slice whose checklist is a measured run in a rental window (A12) and a decision to go on or stop.
 
 **C5. Merge tiers.** **Green:** CI is enough. **Amber:** the owner skims the diff. **Red:** the owner reads the diff and its tests before merging. Red covers durability, on-disk bytes, recovery, encryption, isolation, sign-in, row security and anything that deletes data. Each slice's Impact names its tier.
 

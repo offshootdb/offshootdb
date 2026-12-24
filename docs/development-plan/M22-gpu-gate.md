@@ -8,7 +8,7 @@
 **Reserved ids:** none<br>
 **Goes live when:** the owner records a go at Gate 5 in M22-S3 and M22-S4 is merged. Even then the module is used only where someone turns it on.
 
-Everything here runs on the machine chosen in M21-S2. It costs money by the hour, so write and test M22-S1, M22-S2 and M22-S5 with the mock of M21 on your own computer, and rent only for the runs.
+**One window.** Only M22-S3 needs a machine, window 6 of contracts A12: a whole x86_64 server with one NVIDIA card on 16 lanes. It is the second rental for the GPU. The first, M21-S11, showed that the kernels are right, so this one only measures. Everything else is written and tested with the mock of M21 on your own computer. The runs are estimated at 42 hours, between 25 and 80.
 
 This file has one slice more than its brief. The comparison of answers between CPU and GPU is M22-S5, because timing and equality need different care and would not fit one session.
 
@@ -25,8 +25,9 @@ This file has one slice more than its brief. The comparison of answers between C
 | M22-S1 | Gate 5 runs | Build | 1 | none |
 | M22-S2 | Never meaningfully slower | Build | 2 | M22-S1 |
 | M22-S5 | Same answers on CPU and GPU | Build | 2 | M22-S1 |
-| M22-S3 | Run Gate 5 and decide | Gate | 3 | M22-S1, M22-S2, M22-S5 |
-| M22-S4 | Write the results and correct the later prompts | Build | 4 | M22-S3 |
+| M22-S6 | Script of window 6 | Build | 3 | M22-S1, M22-S2, M22-S5 |
+| M22-S3 | Run Gate 5 and decide | Gate | 4 | M22-S6 |
+| M22-S4 | Write the results and correct the later prompts | Build | 5 | M22-S3 |
 
 ## M22-S1 Gate 5 runs
 
@@ -81,23 +82,23 @@ Files:
   - Add lab/gate5/scans/, crates/bench/tests/it_gate5_scan.rs, crates/bench/tests/it_gate5_judge.rs
 
 Build:
-1. Small changes: server.rs: ServerSpec also allows the settings of docs/gpu.md that say where the module lies, and none that changes a cost. olap.rs: its loader of the trade data becomes pub(crate).
+1. server.rs: ServerSpec also allows the settings of docs/gpu.md that say where the module lies, and none that changes a cost. olap.rs: its loader of the trade data becomes pub(crate).
 2. mod.rs, complete. GpuRun builds the module as docs/gpu.md says, starts the server with experimental.gpu on and no memory limit (spec 6.8: T1 does not apply while the module is loaded), and gives a session one of three modes: Cpu (no GPU step), Auto (the planner chooses) and Force (every step that has a GPU version uses it), through the session setting gpu.mode (M21-S3). If a mode cannot be set, stop and report it. uses_gpu(client, sql) reads EXPLAIN (FORMAT JSON).
 3. Notes name card, driver, CUDA version, card memory, clock, link generation and width, as nvidia-smi prints them under load. Without a device every run is NotSupported("no GPU"). GATE5_MOCK=1 uses the mock and marks the record "mock", which the judge blocks.
-4. Data: the trade data of M11 at --scale 50 by default (300 million order lines), prepared once per commit, resumable, with ANALYZE and wait_idle. memory.total_bytes is half of the machine's RAM, and work_mem is so large that nothing spills in either mode. A spill ends the run.
-5. lab/gate5/scans/l1.sql to l6.sql, written here, over order_line, orders and part: l1 sum of a product under a date range and two more filters (about 2% of the rows); l2 the same without filters; l3 eight aggregates in few groups; l4 sums in millions of groups (by part), top 100 returned; l5 a join with orders filtered to one year, grouped by month; l6 a join with 10% of part, then one sum. Each must decode at least 5 GB of column values, counted from the block headers; a smaller one ends the run.
-6. Before any statement is timed, also after a restart for a cold run, wait until SELECT state FROM sys.gpu says ready: the module loads and tests itself in the background, and until then everything runs on the CPU. Timing: from sending the statement to its last row at the client, so planning, reading, transfer in both directions and start-up count.
+4. Data: the trade data of M11 at --scale 50 by default, prepared once per commit, resumable, with ANALYZE and wait_idle. memory.total_bytes is half of the machine's RAM, and work_mem is so large that nothing spills in either mode. A spill ends the run.
+5. lab/gate5/scans/l1.sql to l6.sql, over order_line, orders and part: l1 sum of a product under a date range and two more filters (about 2% of the rows); l2 the same without filters; l3 eight aggregates in few groups; l4 sums in millions of groups (by part), top 100 returned; l5 a join with orders filtered to one year, grouped by month; l6 a join with 10% of part, then one sum. Each must decode at least 5 GB of column values, counted from the block headers; a smaller one ends the run.
+6. Before any statement is timed, also after a restart for a cold run, wait until SELECT state FROM sys.gpu says ready: the module loads and tests itself, and until then everything runs on the CPU. Timing: from sending the statement to its last row at the client, so planning, reading, transfer in both directions and start-up count.
    - warm: the blocks lie in our cache as they are stored, still encoded, and the product's counters show no read from the drive. Two rounds are not measured, then 10 pairs of Cpu and Auto, the order inside each pair drawn by the seed.
    - cold: drop-caches.sh and a new server before every execution, 3 pairs. The first use of the card falls into the time.
    If the planner keeps a statement on the CPU in Auto, the factor is about 1 and the condition fails. Never switch to Force to help.
 7. Metrics g_cpu_<q>_<warm|cold> and g_gpu_<q>_<warm|cold> in nanos, and g_factor_<q>_<warm|cold>, unit "times": the median of Cpu over the median of Auto. Both modes must return the same rows, else the run ends.
-8. Shown, never judged: g_factor_all_cores_<q> for l1, l2 and l3. Our planner has no parallel plans, so Cpu uses one core per query. Run Cpu again split by key range into one session per physical core, add the parts up in the client, and compare that with Auto. The report prints this factor in the column beside the judged one. Also DuckDB with all threads on the six statements, bytes moved to and from the card, and the link's share of the time.
+8. Shown, never judged: g_factor_all_cores_<q> for l1, l2 and l3. Our planner has no parallel plans, so Cpu uses one core per query. Run Cpu again split by key range into one session per physical core, add the parts up in the client, and compare that with Auto. The report prints it beside the judged factor. Also DuckDB with all threads on the six statements, bytes moved to and from the card, and the link's share of the time.
 9. report.rs, complete: judge(records). Constants beside the spec's words, which no argument or setting can change.
    - "At least 5x over our own CPU path on large scans": g_factor >= 5.0 for each of l1 to l6, warm and cold, in every run.
    - "GPU mode is never meaningfully slower than CPU mode", from gate5-sweep: g_slower = 0, g_undecided = 0 and g_cases >= 250 in every run.
    - "results that match the CPU path", from gate5-equal: g_mismatches = 0, g_errors = 0, g_compared >= 20,000 and g_fallbacks > 0 in every run.
    A missing metric is a failed condition. blocked: gate_problems(), "mock", different commits, machines, drivers or clocks, a missing record, a spill.
-10. runs.rs: gate5-scan, gate5-sweep (stub, M22-S2), gate5-equal (stub, M22-S5), and gate5, which holds the judge and prints the order of the others.
+10. runs.rs: gate5-scan, gate5-sweep (stub, M22-S2), gate5-equal (stub, M22-S5), and gate5, which holds the judge and prints the order of the others. Loops over runs go through progress::each_part.
 
 Tests to write:
 - it_gate5_judge.rs, hand-made records: 5.0 passes and 4.99 fails, for one statement in one run; one mismatch fails; one undecided case fails; each blocked reason alone blocks; numbers against all cores never fail the gate.
@@ -304,12 +305,91 @@ Rules for this session. Follow every one.
 13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
 ```
 
+## M22-S6 Script of window 6
+
+- **Kind:** Build
+- **Category:** Lab scripts
+- **Stage:** 3
+- **Runs after:** M22-S1, M22-S2, M22-S5
+
+### Files
+
+- Add: `lab/window/window-6.sh`
+- Add: `lab/window/check-gpu.sh`
+- Add: `lab/window/tests/window-6.sh`
+- Change: `lab/window/README.md`
+
+### How
+
+1. List the steps of Gate 5 for the window kit: equal answers first, speed afterwards.
+2. Check the card, its slot and its clock before anything is measured, and watch them all the time.
+3. Measure one factor through `psql` as well, without our own tools.
+4. Run the whole list small with the mock.
+
+### Why
+
+This is the most expensive machine of the plan. A card on a narrow slot, or one that slows down when it gets warm, spoils a result without any error message.
+
+### Impact
+
+Gate 5 is one command and can be tried without a card. It unblocks M22-S3. Amber tier: read what `check-gpu.sh` refuses.
+
+### Prompt
+
+```text
+You are working in the OffshootDB repository. This is slice M22-S6 of docs/development-plan/M22-gpu-gate.md.
+
+Read first: docs/development-plan/00-contracts.md A5, A8, A12, B18 and C6; DATABASE_SPEC.md 5 (both GPU rows), 9 and 11; docs/gpu.md; docs/gpu-machine.md; docs/decisions/M21-S11.md: if it does not say that M22 may start, stop; lab/window/ (all of it: kit.sh, server.sh, window-4.sh and window-5.sh are the pattern); lab/gate5/; crates/bench/src/gate5/ (all of it); slice M22-S3 in the plan file above, whose checklist this script serves.
+
+Goal: Write the script of window 6, so that Gate 5 runs unattended from an empty server to the judge, and prove it small with the mock.
+
+Files:
+  - Add lab/window/window-6.sh, lab/window/check-gpu.sh, lab/window/tests/window-6.sh
+  - Change lab/window/README.md
+
+Build:
+1. window-6.sh holds a list of steps for kit.sh and nothing else. Each real command is the run's own default: no scale, run count, rate or setting is changed.
+2. Steps, in this order: prepare; setup with the driver and toolkit of docs/gpu.md; check-machine; check-gpu; datasets; build of the server and the module; facts; gate5-equal; gate5-scan; gate5-sweep; by-hand; judge and report. Free space is checked as `quiet.sh --need-gb 400` does. When gate5-equal finds a mismatch the window ends: speed does not matter when answers differ.
+3. check-gpu.sh, before the first measurement: exactly one card, of the signed generation, in no other process; link width 16 under load, read while a copy runs; persistence mode on; the clock fixed with `nvidia-smi -lgc` at the highest supported value that is at most 95% of clocks.max.graphics. It writes card, memory, driver, link and clock to evidence/gpu.md. A miss fails the step and names it. A narrower slot makes Gate 5 worthless, so nothing goes on after it.
+4. While a run measures, a second process writes link generation and width, temperature, clock and throttle reasons every 5 seconds. Throttling, another clock, or a link narrower than 16 fails the step after the run and names the seconds. The result files stay, and the owner may repeat the whole run with `again`.
+5. by-hand: a server with the module and `psql` with `\timing on`: lab/gate5/scans/l2.sql five times in auto and five times on the CPU only, both answers, both times, the factor of the middle values, and EXPLAIN ANALYZE of both.
+6. A step that ends with a finding does what window-2.sh does, and copies the folder that gate5-equal names.
+7. rehearse: GATE5_MOCK=1, on the owner's computer or in the Linux VM, at the scales of the runs' own tests, with a fake nvidia-smi. The judge must answer that the result does not count.
+8. README.md: the steps, the estimated hours of each and which the rehearsal measures, and how to set the clock back.
+
+Tests to write:
+- tests/window-6.sh with the fake commands of M02-S9 and a fake nvidia-smi: the order above; a stop in each step goes on there; every real command is free of --scale, --runs, --rehearsal and GATE5_MOCK; a mismatch starts no speed run.
+- tests/window-6.sh: check-gpu.sh refuses two cards, another process, an older generation, a width of 8 under load, and a clock that cannot be fixed. A width of 16 at rest that falls to 8 under load is refused too.
+- tests/window-6.sh: ten seconds of throttling in the middle of a run fail its step, and the result files are still there.
+
+Check: `cargo xtask check bench`, then `shellcheck lab/window/*.sh lab/window/tests/*.sh`, then `lab/window/window-6.sh rehearse`
+
+Do not build: a change to a run, to the judge, to kit.sh or server.sh, to the cost model. If the kit lacks something, stop and report it. Do not run the gate.
+
+Done when: the rehearsal goes from start to the judge with one stop in the middle, no finished step ran twice, and no run is accepted from a card that throttled.
+
+Rules for this session. Follow every one.
+1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
+2. Tests are part of the slice. Write every test named above in this session, beside the code. Behaviour without a test is not done.
+3. Run the check command above yourself and finish only when it passes. Paste its last lines unchanged. List anything it skipped on this machine, such as Linux-only tests on a Mac; CI runs those at merge. If the check is "none", say so.
+4. Never make a check pass by weakening it. Do not delete, ignore or loosen a test, raise a limit, lower a threshold, shrink a dataset, replace a golden file, or change a rival's settings or a gate. If one looks wrong, stop and explain why.
+5. Every random test prints the seed that replays it. When you find a bug, first add a test that fails on that seed or input, then fix the bug.
+6. Disk, time, randomness and background work go only through crates/env. Memory that grows with data holds a budget reservation. Bytes from disk, the network or a user are untrusted: return an error, never panic. Keep unsafe inside crates/kernels, the I/O modules of crates/env, the C boundary of crates/gpu (host.rs, device.rs) and the test allocator, with a SAFETY comment on each use.
+7. Change what is written to disk only as this slice says. Any other change needs a version bump, a new golden file, an updated format document and the owner's sign-off. Never write the product name to disk or the network.
+8. If this slice names a hot path, run its micro-benchmark before and after, and report both numbers with the machine and the command. They compare two versions on one machine and nothing more. Never say that a target (T1 to T6) or a gate is met; only a gate run on the lab machine shows that.
+9. Change only the files listed above, plus docs/decisions/<this slice>.md and a tests/regress_<this slice>.rs in a crate you change. If another file must change, stop and report which one and why. Add no dependency that is not named above. Copy no code from another database; record the paper or source of an idea in the decisions file.
+10. Nothing pretends to work. An unfinished or switched-off path returns NotSupported. Never invent a measurement, a test result or the outcome of a step that belongs to the owner.
+11. Do not create reviewer or verifier agents and do not use multi-agent workflows. Use another subagent only when this slice cannot be finished without one, on the cheapest model that can do its task, and say why you needed it.
+12. Commit in small steps on this slice's own branch, with the tests of the crates you changed passing at each commit. Do not push, merge, tag, publish or deploy unless the person running you asks. If two attempts do not fix the same failure, stop and report what you saw.
+13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
+```
+
 ## M22-S3 Run Gate 5 and decide
 
 - **Kind:** Gate
 - **Category:** Gate 5
-- **Stage:** 3
-- **Runs after:** M22-S1, M22-S2, M22-S5
+- **Stage:** 4
+- **Runs after:** M22-S6
 
 ### Files
 
@@ -320,11 +400,11 @@ Rules for this session. Follow every one.
 
 ### How
 
-1. Settle the three choices at the top of this file before any number exists.
-2. Rent the machine, set it up like the lab machine, and hold the card's clock steady.
-3. Run the scans, the comparison of answers and the sweep, three full runs each.
-4. Check a few factors and answers with your own hands.
-5. Decide what becomes of the GPU module, and give the machine back.
+1. Settle the three choices at the top of this file before any number exists, and tick every box under "Ready to rent".
+2. Rent the machine and start `lab/window/window-6.sh`. It checks the card, holds its clock steady, and runs the comparison of answers, the scans and the sweep, three full runs each.
+3. Check a few factors and answers with your own hands.
+4. Give the machine back when the script says so.
+5. Decide what becomes of the GPU module.
 
 ### Why
 
@@ -334,24 +414,31 @@ The module is large, adds a new way to fail, and needs hardware most users do no
 
 The GPU module is accepted, sent back or put aside, with a written reason. It unblocks M22-S4. Red tier: it decides whether a second path for every answer enters the product.
 
+### Ready to rent
+
+- [ ] `docs/decisions/M21-S11.md` says that every device test passed on a real card, and no fault is open.
+- [ ] All slices of M21 and M22 up to M22-S6 are merged, CI is green, and you did the milestone check of M21.
+- [ ] `lab/window/window-6.sh rehearse` passed with the mock on the commit you will run. Stop it once and start it again: no finished step runs twice.
+- [ ] The planted faults were caught: "Judge an altered result", "A mock cannot pass" and "Plant a slow case" of the milestone check below. If one was missed, rent nothing.
+- [ ] You compared `crates/bench/src/gate5/report.rs` with the two GPU rows of spec section 5 and the gate in section 9, word by word, and settled the three choices at the top of `docs/development-plan/M22-gpu-gate.md`: one core or all cores, from memory or also from the drive, and 5% as the meaning of "meaningfully". If you change one, change the code and the document now, in a pull request with your reason. After the first number it is too late.
+- [ ] The commit is written down and frozen. `git status` is clean.
+- [ ] `docs/gpu-machine.md` has two or three offers for a whole machine with one card on 16 lanes, with today's prices from the providers' own pages, stock, spending limit and the way to stop paying. Ask the provider for the slot's width in writing when its page does not say it. On 24 December 2026 Hetzner's auction listed an RTX 6000 Ada machine at about 1.73 euros an hour. Expect 42 hours, at most 80.
+
 ### Owner checklist
 
-- [ ] Check that all slices of M21 and M22 are merged and that you did the milestone check of M21. Write down the commit. All runs must use it.
-- [ ] Before any run, compare `crates/bench/src/gate5/report.rs` with the two GPU rows of spec section 5 and the gate in section 9, word by word. Settle the three choices at the top of `docs/development-plan/M22-gpu-gate.md`: one core or all cores, from memory or also from the drive, and 5% as the meaning of "meaningfully". If you change one, change the code and the document now, in a pull request with your reason. After the first number it is too late.
-- [ ] Rent the machine recorded in M21-S2, by the hour, with a spending limit and a reminder to give it back. Prepare it as in `lab/machine/README.md`: `this-machine.toml` with its own label, `setup.sh`, reboot, `facts.sh --fio`.
-- [ ] Prepare the card. `nvidia-smi` shows one card and no other process. `sudo nvidia-smi -pm 1` keeps the driver loaded. `nvidia-smi --query-gpu=clocks.max.graphics --format=csv` shows the highest clock; fix a clock a little below it with `sudo nvidia-smi -lgc <clock>`, so that heat does not change it halfway. Write the value down.
-- [ ] While a scan runs, look at `nvidia-smi --query-gpu=pcie.link.gen.current,pcie.link.width.current,temperature.gpu,clocks_throttle_reasons.active --format=csv -l 5`. Good result: full width (16) and no throttling. A card on a narrow slot makes the result worthless for others.
-- [ ] `lab/machine/quiet.sh --wait 600 --fio --need-gb 400`. Exit code 0. Use `tmux`.
-- [ ] `cargo xtask lab gate5-equal` first. If `g_mismatches` is not 0, stop: speed does not matter when answers differ. Keep the folder it names.
-- [ ] `cargo xtask lab gate5-scan`, then `cargo xtask lab gate5-sweep`. The sweep takes the longest and can be started again after a stop.
-- [ ] Check one factor yourself: start a server with the module, connect with `psql`, `\timing on`, run `lab/gate5/scans/l2.sql` five times, then set the session to CPU only as `docs/gpu.md` says and run it five times. The factor of the middle values should be close to the reported one. Compare the two answers with your eyes.
-- [ ] Look at the plan of that statement with `EXPLAIN ANALYZE` in both modes. GPU steps are named in the first and absent in the second.
+- [ ] Rent the machine. Then `lab/window/window-6.sh start --host <host> --commit <commit> --lab-drive <drive> --hours 80`, and `lab/window/window-6.sh watch`.
+- [ ] After the first two hours read `machine.md` and `gpu.md` in `lab/window/state/6/evidence/`. Good result: one card, full width (16) under load, a fixed clock. A card on a narrow slot makes the result worthless for others: delete the machine and rent another.
+- [ ] `gate5-equal` comes first. If `g_mismatches` is not 0, the script ends the window. Copy the folder it names, delete the machine and repair the fault first.
+- [ ] While a scan runs, look once yourself: `ssh <host> nvidia-smi --query-gpu=pcie.link.gen.current,pcie.link.width.current,temperature.gpu,clocks_throttle_reasons.active --format=csv -l 5`. No throttling.
+- [ ] Check one factor without our tools: `by-hand.md` holds `l2.sql` through `psql`, five times on each path. The factor of the middle values should be close to the reported one. Compare the two answers with your eyes, and the two plans: GPU steps are named in the first and absent in the second.
+- [ ] Do the first two items of the milestone check below while you still have the machine.
 - [ ] Read the 20 worst cases of the sweep. For each ask: would a user notice, and would they be angry?
-- [ ] `cargo run -p bench -- report <files>`, "Where we lose" first. Then `cargo run -p bench -- judge gate5 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
+- [ ] `cargo run -p bench -- report <files>`, on your own computer, "Where we lose" first. Then `cargo run -p bench -- judge gate5 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
 - [ ] Distrust what is too good: a factor far above the ratio between the card's memory speed and the processor's usually means that the CPU side did extra work.
-- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M21, then repeat every run on the new commit. **Put aside:** the module stays in the repository, off and marked as an experiment, or is removed. That is a respectable outcome: spec rule 4.3 says the GPU is optional.
+- [ ] When the script prints `SAFE TO DELETE` and nothing above needs the machine any more, delete it, check on the provider's page that billing has ended, and run `lab/window/window-6.sh close`.
+- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M21, then repeat every run on the new commit, in a new window. **Put aside:** the module stays in the repository, off and marked as an experiment, or is removed. That is a respectable outcome: spec rule 4.3 says the GPU is optional.
 - [ ] Decide two more things: does `experimental.gpu` stay off by default (the plan's default), and does the module stay in the core or become a paid part (spec 8.1 and 13)?
-- [ ] Copy the result files, unchanged, into this slice's branch. Then give the machine back: remove keys and the self-hosted runner labelled gpu, delete the server, and check on the provider's page that the billing has ended.
+- [ ] Add the result files, which the script copied to `lab/results/`, to this slice's branch, unchanged.
 
 ### Prompt
 
@@ -379,7 +466,7 @@ Results from the owner (fill in before pasting):
 - Reason for the decision in your own words: ____
 - experimental.gpu by default (stays off, or on): ____
 - GPU module in the core or paid (or not decided yet): ____
-- Machine given back, keys and runner removed (yes or no): ____
+- Every step of window 6 finished, `SAFE TO DELETE` printed, machine deleted, hours paid: ____
 - Decided by (GitHub login) and date: ____
 
 Goal: Record what was run, what the judge said and what the owner decided. The results document and every correction of later files belong to M22-S4.
@@ -427,7 +514,7 @@ Rules for this session. Follow every one.
 
 - **Kind:** Build
 - **Category:** Results and corrections
-- **Stage:** 4
+- **Stage:** 5
 - **Runs after:** M22-S3
 
 ### Files
@@ -510,7 +597,7 @@ Rules for this session. Follow every one.
 
 ## Milestone check
 
-After every slice has merged, the owner does these by hand. Only the first two need the rented machine, so do them before you give it back.
+The owner does these by hand. Only the first two need the rented machine, so do them in window 6, before you give it back. "Judge an altered result", "A mock cannot pass" and "Plant a slow case" belong to "Ready to rent" of M22-S3: do them before you rent, with result files of the rehearsal. Do the rest after every slice has merged.
 
 - **Take the card away in the middle:** start a server with the module, run `lab/gate5/scans/l4.sql` in a loop in one window, and in another start any program that fills the card's memory. The loop goes on, its answers stay the same, and the sys views show steps that were run again on the CPU.
 - **Start without the driver:** `sudo systemctl stop nvidia-persistenced; sudo rmmod nvidia_uvm`, then start the server with `experimental.gpu = true`. It starts, says once that no device was found, and answers everything on the CPU. Load the driver again afterwards.
@@ -519,5 +606,5 @@ After every slice has merged, the owner does these by hand. Only the first two n
 - **Plant a slow case:** on a scratch branch make the cost of a transfer in `crates/sql/src/opt/gpu_cost.rs` a tenth of what it is, and run the sweep with the mock that charges real transfer times. It must name slower cases. If it finds none, the sweep looks in the wrong places: do not trust its result. Throw the branch away.
 - **The default is right:** start `offshootdb serve` on a new folder without a `config.toml` and look at `SELECT * FROM sys.settings WHERE key = 'experimental.gpu';`. It says what you decided in M22-S3.
 - **Read the results aloud:** the first paragraph of `docs/milestone-5-results.md` must say what passed, what failed, and how many cores the CPU path used.
-- **Nothing left to pay:** the provider's page shows no machine, and the repository has no runner labelled gpu.
+- **Nothing left to pay:** the provider's page shows no machine, and the repository has no self-hosted runner.
 - **Plan still sound:** `python3 docs/development-plan/tools/check_plan.py` ends with `PLAN CHECK PASSED`.

@@ -2,11 +2,15 @@
 
 **Goal:** Measure the block format against Parquet, RocksDB, SQLite, DuckDB and PostgreSQL on generated and real data, then decide whether it is good enough to build an engine on.<br>
 **Phase:** 1, block format and compression benchmark<br>
-**Depends on:** M02, M03<br>
+**Depends on:** M03<br>
 **Spec:** sections 9 (Milestone 1 gate), 11, 12, 13<br>
 **Switches:** none<br>
 **Reserved ids:** none<br>
 **Goes live when:** the owner records a go at Gate 1 in M04-S6. Until then nothing in M05 starts.
+
+**What it needs from M02.** Building starts as soon as the slices named in contracts B24 are merged: M02-S2, M02-S5 and M02-S6 for M04-S1, and M02-S4 for M04-S3. It does not wait for the rented server or for the signed rivals. The gate does: no number of Gate 1 counts before M02-S7 is signed.
+
+**One window.** Only M04-S6 needs a server. It runs in window 1 (contracts A12), right after M02-S1 and M02-S7, on the same machine. The list "Ready to rent" is in M02-S1.
 
 ## Slice map
 
@@ -14,10 +18,10 @@
 |---|---|---|---|---|
 | M04-S1 | Scaffold: dataset trait and the gate 1 run | Build | 1 | M02-S2, M02-S5, M02-S6 |
 | M04-S2 | Chat and tool call generators | Build | 2 | M04-S1 |
-| M04-S3 | Orders, events, embeddings and real datasets | Build | 2 | M04-S1 |
+| M04-S3 | Orders, events, embeddings and real datasets | Build | 2 | M04-S1, M02-S4 |
 | M04-S4 | Gate 1 measurements | Build | 2 | M04-S1 |
 | M04-S5 | Open format questions | Build | 2 | M04-S1 |
-| M04-S6 | Run Gate 1 and decide | Gate | 3 | M04-S2, M04-S3, M04-S4, M04-S5 |
+| M04-S6 | Run Gate 1 and decide | Gate | 3 | M02-S7, M04-S2, M04-S3, M04-S4, M04-S5 |
 
 ## M04-S1 Scaffold: dataset trait and the gate 1 run
 
@@ -59,7 +63,7 @@
 
 1. Say what a dataset is: a name, a schema, and rows in key order from a seed.
 2. Finish the parts that two later slices share: random numbers, the word list, the fingerprint, and the code that writes and reads a table in our own format.
-3. Write the order of the gate 1 run, with each measurement still a stub.
+3. Write the order of the gate 1 run, with each measurement still a stub. One dataset of one run is one part, so a stop costs minutes and not hours.
 4. Register two named runs, `gate1` and `gate1-questions`.
 
 ### Why
@@ -75,7 +79,7 @@ Generators, measurements and format questions are written at the same time in th
 ```text
 You are working in the OffshootDB repository. This is slice M04-S1 of docs/development-plan/M04-compression-benchmark.md.
 
-Read first: docs/development-plan/00-contracts.md A3, A4, A8, B0, B1, B3, C2; DATABASE_SPEC.md 6.3, 6.5, 9, 11, 12; docs/format.md; crates/format/src/ (the public API of M03); crates/bench/src/record.rs, runs.rs, manifest.rs, latency.rs, measure.rs and rivals/mod.rs.
+Read first: docs/development-plan/00-contracts.md A3, A4, A8, B0, B1, B3, C2; DATABASE_SPEC.md 6.3, 6.5, 9, 11, 12; docs/format.md; crates/format/src/ (the public API of M03); crates/bench/src/record.rs, runs.rs, progress.rs, manifest.rs, latency.rs, measure.rs and rivals/mod.rs.
 
 Goal: Fix the dataset trait and the frame of the gate 1 run. Finish the code that later slices share. Leave generators and measurements as stubs that return NotSupported with their slice id.
 
@@ -95,13 +99,14 @@ Build:
 4. fingerprint.rs, complete: 64-bit FNV-1a over a canonical form of each value (type tag, null flag, little-endian bytes), independent of batch boundaries.
 5. examples/show.rs: `cargo run -p datagen --example show -- <dataset> --seed 1 --rows 20` prints rows for a person to read, then the fingerprint and raw bytes at scale 1.
 6. bench/src/gate1/ours.rs, complete, over the public API of crates/format only. OurTable::build(dataset, seed, scale, spec: BlockSpec) sets RowMeta to branch MAIN, put, and seq = 1 + (time - start_micros) / tick_micros, or 1 + row / 10 without a clock. A null time, or one before the start, counts as the start. Equal sequence numbers everywhere would flatter us. It keeps all blocks, long value blocks and dictionaries in memory. sizes() gives block_bytes, long_bytes, dictionary_bytes, internal_bytes (the three internal columns), blocks and keys, so nothing we would store is left out. decode_all(&mut self) opens every block with its checksum, reads the row metadata and every column of every batch into reused vectors, and returns the raw bytes. read_in_block(block, key) opens the block, finds the key and reads every column; a long value counts as its pointer. read_long resolves it. verify() decodes everything and compares fingerprints with the input. A table that fails verify never yields a size.
-7. gate1/mod.rs, complete: datasets = synthetic() at args.scale (default 1000) plus every manifest in lab/datasets, whole. For each run and dataset call size::measure, then, unless the kind is Vectors, decode::measure and pointread::measure. Each takes (&DatasetRun { dataset, seed, scale, run, work_dir, postgres_bin }, &mut Gathered). Gathered has add_value(metric, system, unit, value), add_latency(metric, system, &Histogram), add_system(SystemInfo), note(text), and set(key, value) and get(key) for settings, so that run 2 knows which profile run 1 chose. It turns the runs into Metric entries. Write one RunRecord per dataset, then print the report and the verdict. Any error stops the run before a record of that dataset is written.
+7. gate1/mod.rs, complete: datasets = synthetic() at args.scale (default 1000) plus every manifest in lab/datasets, whole (with --rehearsal cut to the same scale). One dataset of one run is one part of progress::each_part, and a part returns its Gathered, histograms as buckets, so that a restart knows what run 1 chose. For each run and dataset call size::measure, then, unless the kind is Vectors, decode::measure and pointread::measure. Each takes (&DatasetRun { dataset, seed, scale, run, work_dir, postgres_bin }, &mut Gathered). Gathered has add_value(metric, system, unit, value), add_latency(metric, system, &Histogram), add_system(SystemInfo), note(text), and set(key, value) and get(key) for settings, so that run 2 knows which profile run 1 chose. It turns the runs into Metric entries. Write one RunRecord per dataset, then print the report and the verdict. Any error stops the run before a record of that dataset is written.
 8. Signatures left as stubs: verdict::judge(&[RunRecord]) -> Result<Verdict>; questions::run(&RunArgs); source::open_real(&DatasetManifest, &Path) -> Result<Box<dyn Dataset>>; in real.rs trait RawSource { rows(&self) -> Result<RowIter<'_>> } and RealDataset::new(name, kind, schema, key: RealKey (Columns or RowNumber), clock: Option<WriteClock>, source: Arc<dyn RawSource>).
 9. runs.rs: add `gate1` with its judge, and `gate1-questions`.
 
 Tests to write:
 - prop_words.rs (property): fixed fingerprints for seeds 1, 2 and 3; below(n) stays in range; the most frequent word appears about twice as often as the second.
 - it_ours.rs (integration): a small dataset inside the test (3,000 rows, all column types, nulls, one 20 KB text) passes verify hot and cold; 500 random keys read back equal; sizes() adds up to the bytes held; 0 rows and 1 row work.
+- it_ours.rs: with measurements replaced by the test, a run stopped in run 2 goes on there, with the profile run 1 chose, and the record equals one without a stop except for its notes.
 - unit: raw_bytes on each type; `gate1` returns NotSupported and writes no file.
 
 Check: `cargo xtask check datagen bench`, then `cargo test -p bench --features rivals`
@@ -160,7 +165,7 @@ Gate 1 has its two text-heavy datasets, the same on every machine. It unblocks M
 ```text
 You are working in the OffshootDB repository. This is slice M04-S2 of docs/development-plan/M04-compression-benchmark.md.
 
-Read first: docs/development-plan/00-contracts.md A4, A8, B1; DATABASE_SPEC.md 11 and 12; crates/datagen/src/lib.rs, rng.rs, words.rs and fingerprint.rs (from M04-S1, final); docs/decisions/M02-S1.md (serde_json in tests).
+Read first: docs/development-plan/00-contracts.md A4, A8, B1; DATABASE_SPEC.md 11 and 12; crates/datagen/src/lib.rs, rng.rs, words.rs and fingerprint.rs (from M04-S1, final); docs/decisions/M02-S8.md (serde_json in tests).
 
 Goal: Write the Chat and Tool calls datasets. They must stream in key order in constant memory, give the same bytes for the same seed on every platform, and carry the repetition that real chat and agent logs have.
 
@@ -215,7 +220,7 @@ Rules for this session. Follow every one.
 - **Kind:** Build
 - **Category:** Test data
 - **Stage:** 2
-- **Runs after:** M04-S1
+- **Runs after:** M04-S1, M02-S4
 
 ### Files
 
@@ -429,14 +434,14 @@ Build:
 5. Encodings: take the rows of up to 200 blocks spread evenly over the table, column by column. For each column chunk, encode it with every encoding of the registry in encoding/mod.rs whose estimate() is not None and that the temperature allows (hot never uses zstd). Keep each size. Then, for each encoding, the cost of leaving it out is the sum over chunks of (smallest size without it - smallest size with it). Metrics q4_loss_bytes and q4_loss_share per encoding, for hot and cold apart, and q4_chosen, the number of chunks where it was the smallest. Also q4_picker_gap: how much larger the picker's real choice is than the smallest single encoding, which shows how good the sampling is. This works from outside through the Encoding trait. Do not add a switch to crates/format.
 6. Internal columns: q5_internal_bytes with the sequence numbers that ours.rs assigns, and again with one sequence number for all rows. The difference shows what compaction could save by levelling old sequence numbers. If ours.rs offers no way to set them, compute the second case by encoding the sequence column alone.
 7. The printed report has one table per question, variants as columns and datasets as rows, with the base marked. Under each table one line says what was held constant. It names no winner. Latency tables show p50, p99 and p99.9.
-8. Long runs lose work when they stop. Write each dataset's record as soon as it is done, and on restart skip datasets whose record has the same commit, seed and scale in out_dir.
+8. Long runs lose work when they stop. One dataset of one run is one part of progress::each_part (contracts A8). Write each dataset's record as soon as its last run is done.
 
 Tests to write:
 - all in crates/bench/tests/it_questions.rs (integration). A small dataset inside the test (rows of about 3 KB) gives every q1 to q5 metric, and q2 reports padding above zero.
 - 2,048 narrow integer rows in one block give a padding of exactly zero.
 - a column of one repeated value: leaving out the constant encoding costs bytes, leaving out zstd in hot blocks costs none.
 - a dataset without long values gives the note and no q3 metric.
-- a second start with the same commit, seed and scale skips the finished dataset.
+- a second start with the same commit, seed and scale measures no finished part again.
 - no two variants differ in more than one setting (checked on the list of variants).
 
 Check: `cargo xtask check bench`
@@ -466,7 +471,7 @@ Rules for this session. Follow every one.
 - **Kind:** Gate
 - **Category:** Gate 1
 - **Stage:** 3
-- **Runs after:** M04-S2, M04-S3, M04-S4, M04-S5
+- **Runs after:** M02-S7, M04-S2, M04-S3, M04-S4, M04-S5
 
 ### Files
 
@@ -478,10 +483,10 @@ Rules for this session. Follow every one.
 
 ### How
 
-1. Run the gate and the questions on the lab machine, at least three full runs each.
-2. Read the results, the losses first.
-3. Decide: go on, fix and run again, or change the design.
-4. Settle the three open format questions.
+1. Read the limits and tick "Ready to rent" in M02-S1 before any number exists.
+2. Let window 1 run the questions and, after your signature of the rivals, the gate, three full runs each.
+3. Read the results, the losses first. When the script says `SAFE TO DELETE`, delete the server.
+4. Decide: go on, fix and run again, or change the design. Settle the three open format questions.
 5. Paste the prompt. It writes the results document and lists every later prompt that your decisions change.
 
 ### Why
@@ -494,30 +499,33 @@ M05 may start, or the work stops here with a written reason. Red tier: this deci
 
 ### Owner checklist
 
-- [ ] Check that M02-S7 is signed for every rival, and that all M04 slices are merged. On the lab machine, check out `main` and run `git status`. It must be clean.
-- [ ] Before any number exists, open `crates/bench/src/gate1/verdict.rs` and compare its four limits with spec section 9, word by word. Read the choices recorded in `docs/decisions/M04-S4.md`, above all these: our size includes an allowance for index and filter pages, and the 20 microsecond rule is judged at p99, because the spec names no percentile. If you disagree with a choice, say so now. After the run it is too late.
-- [ ] Run `cargo run -p bench -- dataset verify <name>` for each real dataset, then `lab/machine/quiet.sh --wait 600 --fio`. Both must pass.
-- [ ] Run `RUSTFLAGS="-C target-cpu=native" cargo xtask lab gate1` in `tmux`. It makes three full runs. If it stops with an error, keep the output and do not start again with other settings.
-- [ ] Run `RUSTFLAGS="-C target-cpu=native" cargo xtask lab gate1-questions` the same way.
-- [ ] Run `cargo run -p bench -- report lab/results/gate1/*.json` and read "Where we lose" first. Then run `cargo run -p bench -- judge gate1 lab/results/gate1/*.json`. If files of an older run lie in that folder, name only the files of this run. Exit code 0 means every condition passed on every dataset. Exit code 3 means at least one failed or the result does not count.
-- [ ] Look for numbers that are too good. A decode speed near the machine's memory bandwidth, or a size far below every rival, is more often a mistake than a success. Compare the three runs with each other: a spread above 5% means the machine was not quiet, so find the cause and run again.
-- [ ] Check one size without our code: write the taxi data to one Parquet file with the DuckDB command line (`COPY (SELECT * FROM '/lab/datasets/nyc-yellow-taxi/*.parquet') TO '/lab/work/x.parquet' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 3)`) and compare its size with the Parquet size in the result. They should be close. If DuckDB's file is clearly smaller, our Parquet settings are not the best ones, and the result does not stand.
-- [ ] Decide. **Go:** every condition passed. **Fix and run again:** a condition failed and you know why. Write new slices for M03, then repeat the whole gate, never only the failed part. **Change:** the design is wrong, so `docs/format.md` goes back to M03-S1 and M03-S2. If a gate itself looks wrong, write down why and decide it as a change to the spec with its own date, not as part of reading this result.
+- [ ] Before renting: check that all M04 slices are merged. Check out `main` and run `git status`. It must be clean.
+- [ ] Before renting, and before any number exists, open `crates/bench/src/gate1/verdict.rs` and compare its four limits with spec section 9, word by word. Read the choices recorded in `docs/decisions/M04-S4.md`, above all these: our size includes an allowance for index and filter pages, and the 20 microsecond rule is judged at p99, because the spec names no percentile. If you disagree with a choice, say so now. After the run it is too late.
+- [ ] In window 1 the script checks each real dataset, waits for a quiet machine before each measuring step, and runs `gate1-questions`. Then it waits for your signature of the rivals (M02-S7) and runs `gate1` built with `RUSTFLAGS="-C target-cpu=native"`. Each makes three full runs. `lab/window/window-1.sh watch` shows where it is.
+- [ ] If a step stops with an error, keep the output, find the cause, and give `start` again. Finished parts stay as they are. Never start again with other settings.
+- [ ] On your own computer run `cargo run -p bench -- report lab/results/gate1/*.json` and read "Where we lose" first. Then run `cargo run -p bench -- judge gate1 lab/results/gate1/*.json`. If files of an older run lie in that folder, name only the files of this run. Exit code 0 means every condition passed on every dataset. Exit code 3 means at least one failed or the result does not count.
+- [ ] Look for numbers that are too good. A decode speed near the machine's memory bandwidth, or a size far below every rival, is more often a mistake than a success. Compare the three runs with each other: a spread above 5% means the machine was not quiet. Find the cause while you still have the server, and repeat the whole run with `lab/window/window-1.sh again gate1 --reason "<cause>"`.
+- [ ] Check one size without our code: the script wrote the taxi data to one Parquet file with the DuckDB command line, zstd level 3, and noted its size in `lab/window/state/1/evidence/by-hand.md`. Compare it with the Parquet size in the result. They should be close. If DuckDB's file is clearly smaller, our Parquet settings are not the best ones, and the result does not stand.
+- [ ] When the script prints `SAFE TO DELETE` and nothing above needs the machine any more, delete the server, check on the provider's page that billing has ended, and run `lab/window/window-1.sh close`. Your decision needs no server.
+- [ ] Decide. **Go:** every condition passed. **Fix and run again:** a condition failed and you know why. Write new slices for M03, then repeat the whole gate in a new window, never only the failed part. **Change:** the design is wrong, so `docs/format.md` goes back to M03-S1 and M03-S2. If a gate itself looks wrong, write down why and decide it as a change to the spec with its own date, not as part of reading this result.
 - [ ] Decide the three open rows of spec section 13: block size, padding, and the limit for long values. Keeping the default is a decision too.
-- [ ] Copy the result files into this slice's branch with `scp`, unchanged.
+- [ ] Add the result files, which the script copied to `lab/results/`, to this slice's branch, unchanged.
 
 ### Prompt
 
 ```text
 You are working in the OffshootDB repository. This is slice M04-S6 of docs/development-plan/M04-compression-benchmark.md.
 
-Read first: DATABASE_SPEC.md 9, 11, 12 and 13; docs/development-plan/00-contracts.md A8, A10, B3, B25 and C1; docs/decisions/M02-S7.md, docs/decisions/M04-S4.md and docs/decisions/M04-S5.md; docs/format.md; every result file named below; docs/development-plan/M05-log-buffer-recovery.md and docs/development-plan/M06-memory-index-compaction.md.
+Read first: DATABASE_SPEC.md 9, 11, 12 and 13; docs/development-plan/00-contracts.md A8, A10, B3, B25 and C1; docs/decisions/M02-S1.md, docs/decisions/M02-S7.md, docs/decisions/M04-S4.md and docs/decisions/M04-S5.md; docs/format.md; every result file named below; docs/development-plan/M05-log-buffer-recovery.md and docs/development-plan/M06-memory-index-compaction.md.
 
 Results from the owner (fill in before pasting):
 - Result files of gate1: ____
 - Result files of gate1-questions: ____
 - Exit code of `bench judge gate1`: ____
 - Machine was quiet and the three runs agreed within 5% (yes or no, and what was odd): ____
+- Runs that were stopped, repeated with `again` or thrown away, and why: ____
+- Rivals signed before the first gate1 step (yes or no): ____
+- Every step of window 1 finished, `SAFE TO DELETE` printed, server deleted, hours paid: ____
 - Checks done by hand and their outcome: ____
 - Decision (go, fix and run again, or change the design): ____
 - Reason for the decision in your own words: ____
@@ -541,7 +549,7 @@ Files:
 Write:
 1. Run `cargo run -p bench -- report <gate1 files>` and `cargo run -p bench -- judge gate1 <gate1 files>`. Take every number from their output or from the files. Do not type one from memory. If the judge's exit code differs from the owner's blank, or the files are missing or changed, stop and report it.
 2. docs/milestone-1-results.md, in this order. (a) One paragraph that says plainly whether Gate 1 passed, how many conditions passed and how many failed, and what the owner decided. (b) The four rules, quoted exactly: "Cold format: no more than 15% larger than Parquet with zstd level 3"; "Cold format: smaller than RocksDB with zstd"; "Hot format: decodes at least 3x faster than Parquet with zstd"; "One row can be read from an in-memory hot block in under 20 microseconds". (c) A table with one row per dataset and rule: measured, limit, passed or failed. (d) "Where we lose": every metric in which any rival is better, whether or not a rule covers it. (e) Embeddings: sizes only, with the sentence that no rule applies. (f) All sizes for all five rivals. (g) Machine, commit, seeds, versions, settings, dataset hashes and licences. (h) What the synthetic data cannot show. (i) How to repeat the run, with the exact commands.
-3. If the judge lists blocked reasons, say in the first paragraph that the result does not count, and why. A failed condition is called failed, not "close" or "nearly".
+3. If the judge lists blocked reasons, or the rivals were not signed before the first gate1 step, say in the first paragraph that the result does not count, and why. A failed condition is called failed, not "close" or "nearly".
 4. The answers to the open questions: one short section each for block size, padding and long values, with the measured table and the owner's choice. Add the encoding table and the internal column table without a recommendation.
 5. docs/decisions/M04-S6.md in the format of contracts A10: the decision, the owner's reason, what was rejected, date and login.
 6. In the same file a section "What this changes later". Compare the owner's choices with docs/development-plan/ (contracts B1, B3, B25 and the prompts of M05, M06, M07, M08, M09 that name a block size, the 8 KB limit, padding or an encoding). For each place give the file, the slice, the exact line as it is now and the line it should become. List them only. Do not edit any file in docs/development-plan/. If nothing changes, say so. If a choice changes bytes on disk, say that docs/format.md needs a new version and the owner's signature first.
@@ -572,12 +580,12 @@ Rules for this session. Follow every one.
 
 ## Milestone check
 
-After every slice has merged, the owner does these by hand.
+The owner does these by hand. The first three need no server and belong to "Ready to rent" of M02-S1; make the result files for them with a rehearsal.
 
-- Run `cargo run -p datagen --example show -- chat --seed 1 --rows 20`, and the same for `toolcalls`, `orders` and `events`. Read the rows. They should look like plausible, clearly made-up data. Run one of them on the laptop and on the lab machine: the fingerprint must be the same.
+- Run `cargo run -p datagen --example show -- chat --seed 1 --rows 20`, and the same for `toolcalls`, `orders` and `events`. Read the rows. They should look like plausible, clearly made-up data. Run one of them on the laptop and in the Linux VM: the fingerprint must be the same. Window 1 compares all four on the server.
 - Copy one gate 1 result file, change our decode number to 2.9 times the Parquet number, and run `cargo run -p bench -- judge gate1` with the copy in place of the original. Expect exit code 3 and that dataset's rule named as failed.
 - In another copy set `"dirty": true`. Expect the judge to say that the result does not count. Leave out the files of one dataset and expect the same, with the dataset named.
-- Build without `RUSTFLAGS` and start `cargo run --release -p bench --features rivals -- run gate1 --scale 10` on the lab machine. Expect a refusal that tells you to build for this processor.
+- Build without `RUSTFLAGS` and start `cargo run --release -p bench --features rivals -- run gate1 --scale 10` on an x86_64 machine. Expect a refusal that tells you to build for this processor. Window 1 does this before its first measurement; read the answer in `lab/window/state/1/evidence/`.
 - Search the code for the four limits: `grep -rnF -e 1.15 -e 20_000 crates/bench/src/gate1/`. They must appear in `verdict.rs` only.
 - Read the first paragraph of `docs/milestone-1-results.md` aloud. It must say what passed and what failed without a softening word. Follow three numbers from the document back to the result files.
 - Confirm that no dataset file and no quoted message from a real dataset is in the repository: `git ls-files | grep -iE "parquet|jsonl|csv"` prints nothing from `lab/`.

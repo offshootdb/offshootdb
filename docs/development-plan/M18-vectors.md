@@ -1005,6 +1005,7 @@ Rules for this session. Follow every one.
 
 - Change: `Cargo.lock`
 - Change: `.github/workflows/nightly.yml`
+- Change: `lab/long-run/run.sh`
 - Change: `docs/vectors.md`
 - Change: `crates/base/src/settings/vector.rs`
 - Change: `crates/bench/Cargo.toml`
@@ -1040,7 +1041,7 @@ Rules for this session. Follow every one.
 
 1. Start the background work with the database, and add a view and a check function so a person can look at an index.
 2. Compute the true nearest neighbours of real embeddings by looking at every row, and measure how many of them the index finds.
-3. Try many settings, print what each costs and gives, and choose the defaults from a run on the lab machine.
+3. Try many settings over the whole dataset on your own computer, print what each costs and gives, and propose defaults. You see the table and decide. No server is rented for it; window 4 repeats the sweep before Gate 4.
 4. Measure again on branches and after a third of the rows changed.
 5. Run pgvector's own client libraries against the server.
 
@@ -1062,7 +1063,7 @@ Read first: docs/vectors.md; docs/development-plan/00-contracts.md A5, A8, A9, B
 Goal: Connect the background work, measure recall and cost on real embeddings, and prove that pgvector's clients work. This slice measures. It does not claim T4.
 
 Files:
-  - Change Cargo.lock, .github/workflows/nightly.yml, docs/vectors.md, crates/base/src/settings/vector.rs, crates/bench/Cargo.toml, crates/bench/src/lib.rs, crates/bench/src/runs.rs, crates/sql/Cargo.toml, crates/sql/src/database.rs, crates/sql/src/index/vector.rs, crates/sql/src/sysviews/mod.rs, crates/sql/src/expr/func/vecfn.rs, crates/sql/src/checker.rs, crates/sql/src/salvage.rs, crates/sql/src/domain/runs.rs
+  - Change Cargo.lock, .github/workflows/nightly.yml, lab/long-run/run.sh, docs/vectors.md, crates/base/src/settings/vector.rs, crates/bench/Cargo.toml, crates/bench/src/lib.rs, crates/bench/src/runs.rs, crates/sql/Cargo.toml, crates/sql/src/database.rs, crates/sql/src/index/vector.rs, crates/sql/src/sysviews/mod.rs, crates/sql/src/expr/func/vecfn.rs, crates/sql/src/checker.rs, crates/sql/src/salvage.rs, crates/sql/src/domain/runs.rs
   - Add crates/bench/src/vector/mod.rs, crates/bench/src/vector/truth.rs, crates/bench/src/vector/recall.rs, crates/bench/src/vector/sweep.rs, crates/bench/tests/it_vector_recall.rs, crates/sql/src/sysviews/vectors.rs, crates/sql/tests/it_vector_milestone.rs, crates/sql/tests/crash_vector_sql.rs, crates/sql/tests/mem_vector.rs
   - Add compat/pgvector/README.md, compat/pgvector/run.sh, compat/pgvector/requirements.txt, compat/pgvector/check.py, compat/pgvector/package.json, compat/pgvector/package-lock.json, compat/pgvector/check.mjs, compat/pgvector/gaps.toml
 
@@ -1073,9 +1074,9 @@ Build:
 4. recall.rs, run `vector-recall`: load the dataset into a table with an id and a vector(1536), CREATE INDEX, wait for background_idle; then recall at 10 and at 100, latency from open_loop at 50 queries a second, bytes and rounds per query, build time, index and table bytes. Then: a branch with 1% changed rows, searched on both sides; a filter that keeps 10%; and a second table of the first 70% of the rows, in which 30% are deleted and the rows held back are inserted, once the background work is quiet. For each the recall against truth computed for that state.
 5. sweep.rs, run `vector-sweep`: probes 8 to 256 and rerank 100 to 1,600, doubling, on one built index; with --rebuild also rows_per_cluster 125, 250 and 500. A table: recall, p50, p99, bytes, rounds. Mark the cheapest row that reaches 95% recall at 10. --scale takes a part of the dataset for a laptop; its rows say "part of the data" and are no basis for a default.
 6. Records as contracts A8, metric names from vector_, recall in the unit "share". Real data needs the feature `rivals`.
-7. Defaults. When 1 to 6 pass, ask the person running you for a vector-sweep record of the whole dataset, made on the lab machine from this branch. With a clean one set vector.probes and vector.rerank to the row with the lowest p99 among those with recall of at least 0.97, which leaves room above 95%. Without one change nothing. M18-S9.md says which it was, with the record's name. docs/vectors.md gets the sections "Settings and what they cost", with the sweep's table if a lab run is at hand and otherwise the command to make it, and "Differences from pgvector": one index for both names, options and settings without effect, rows with null or zero vectors are returned when the limit is not reached, 4,000 dimensions, no L1, bit or sparse index, exact search below a join. Never write a number that was not measured.
+7. Defaults. When 1 to 6 pass, run vector-sweep over the whole dataset in the Linux VM. Propose the row with the lowest p99 among those with recall of at least 0.97, which leaves room above 95%. Show the person running you the whole table and wait. Set vector.probes and vector.rerank to what they agree to, else change nothing. M18-S9.md names the record, the proposal and the answer. docs/vectors.md gets the sections "Settings and what they cost", with the sweep's table and its machine, and "Differences from pgvector": one index for both names, options and settings without effect, rows with null or zero vectors are returned when the limit is not reached, 4,000 dimensions, no L1, bit or sparse index, exact search below a join. Never write a number that was not measured.
 8. compat/pgvector: pgvector's Python and Node packages (both MIT) pinned with hashes, with psycopg, asyncpg, SQLAlchemy, Django and node-postgres. check.py and check.mjs follow the packages' own examples, unchanged where possible: CREATE EXTENSION, register, both column types, both indexes, each operator, a filter, averages, a migration up and down. Run first against PostgreSQL with pgvector, then against us; ordered results of small exact cases are equal. gaps.toml by the rules of contracts B12.
-9. nightly.yml: install postgresql-18-pgvector beside PostgreSQL, run compat/pgvector/run.sh, and vector-recall on the lab runner once a week.
+9. nightly.yml: install postgresql-18-pgvector beside PostgreSQL, and run compat/pgvector/run.sh. Every seventh long run also runs vector-recall.
 
 Tests to write:
 - it_vector_milestone.rs: a table filled through SQL after CREATE INDEX: the background makes clusters, vector_index_check is clean, results on a branch and on main differ only by the branch's changes; a restart in the middle of CREATE INDEX ends with a valid index; the switch off refuses to open.
@@ -1117,5 +1118,5 @@ After every slice has merged, the owner does these by hand, from the repository 
 - **Look inside:** create an index on an empty table, load 20,000 rows, wait a minute, and run `SELECT * FROM sys.vector_indexes;`. There are about 80 clusters, and `largest_cluster` is at most about 500. `SELECT * FROM vector_index_check('<index>');` shows no missing, extra or wrong entry.
 - **Kill it halfway:** start `CREATE INDEX` on the large table and `pkill -9 offshootdb` while it runs. Start the server again. `sys.vector_indexes` shows the index as building, later as valid, without a second `CREATE INDEX`, and the check function finds nothing wrong.
 - **Switch it off:** remove `vectors = true` and start the server on the same folder. It must refuse and name `experimental.vectors`.
-- **Recall on the lab machine:** M18-S9 asks you for `cargo xtask lab vector-sweep` before it ends. After the merge run `cargo xtask lab vector-recall`. Read which settings reach 95% recall at 10 on the full million, what they cost, and whether branches and changed rows stay close. This is not T4: Gate 4 measures that inside 64 MB.
+- **Recall on the whole million:** M18-S9 shows you the table of `vector-sweep` before it sets a default. After the merge run `cargo xtask lab vector-recall` in the Linux VM on your own computer. Recall, bytes and rounds do not depend on the machine; the times do. Read which settings reach 95% recall at 10 on the full million, what they cost, and whether branches and changed rows stay close. This is not T4: Gate 4 measures that inside 64 MB, and window 4 repeats the sweep on a server first.
 - **Break it on purpose:** on a scratch branch, leave out the `Delete` of the old code row in `crates/search/src/vector/maintain.rs` and run `cargo xtask check search`. `model_vector_index` must fail. Put it back, let `search.rs` treat rows with an old epoch like all others, and run it again: the tests of M18-S6 or M18-S8 must fail. If either is not caught, stop: the tests are too weak for Gate 4. Throw the branch away.
