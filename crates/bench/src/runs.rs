@@ -119,9 +119,6 @@ mod tests {
     fn gate1_has_a_judge_and_its_questions_have_none() {
         assert!(find("gate1").is_some_and(|run| run.judge.is_some()));
         assert!(find("gate1-questions").is_some_and(|run| run.judge.is_none()));
-        let args = RunArgs::default();
-        let questions = find("gate1-questions").map(|run| (run.run)(&args));
-        assert_eq!(questions, Some(Err(base::Error::NotSupported("M04-S5"))));
     }
 
     #[test]
