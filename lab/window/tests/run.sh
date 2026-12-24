@@ -540,6 +540,8 @@ echo 10 >"$FAKE/count-parquet"
 run w1_step real w1_by_hand
 ok "by-hand agrees with the last baseline" exits 0
 ok "it holds each count with its command" [ "$(grep -c '^\$ sqlite3\|^\$ duckdb' "$box/evidence/by-hand.md")" = 4 ]
+ok "a command can be pasted into a shell" grep -qF 'data.sqlite "SELECT count(*) FROM t;"' "$box/evidence/by-hand.md"
+ok "with the quotes inside a query kept" grep -qF -- "-c \"SELECT count(*) FROM read_parquet('" "$box/evidence/by-hand.md"
 ok "and the bytes of each work folder" grep -q 'rocksdb-run1' "$box/evidence/by-hand.md"
 echo 9 >"$FAKE/count-parquet"
 run w1_step real w1_by_hand
