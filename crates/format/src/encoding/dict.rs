@@ -11,7 +11,7 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
 use crate::encoding::plain::{missing_row, shared_at};
-use crate::encoding::{Encoding, by_id, takes};
+use crate::encoding::{Encoding, by_id, fsst, plain, takes};
 use base::{BATCH_ROWS, ColumnType, ColumnVector, Error, Result, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -258,58 +258,95 @@ fn fixed_entry<'a>(entries: &ColumnView<'a>, index: usize, width: usize) -> Resu
         .ok_or_else(wrong)
 }
 
-/// Appends the values of a batch of a column of variable length, a null row empty. Only the
-/// batches of entries that a code asks for are decoded.
+/// The entries of variable length as they are stored: the bytes of a plain one, or the codes of
+/// an FSST one. Only the batches of entries that a code asks for are read.
+fn stored_entries<'a>(entries: &ColumnView<'a>, codes: &[u16]) -> Result<Vec<&'a [u8]>> {
+    let mut stored: Vec<&[u8]> = vec![&[]; entries.rows()];
+    let mut read = vec![false; entries.batches()];
+    let mut lengths = [0; SLOTS];
+    for &code in codes {
+        let part = usize::from(code) / BATCH_ROWS;
+        if let Some(done @ false) = read.get_mut(part) {
+            *done = true;
+            let mut rest = if entries.encoding() == EncodingId::FSST {
+                fsst::codes_of(entries, part, &mut lengths)?.0
+            } else {
+                plain::values_of(entries, part, &mut lengths)?
+            };
+            let places = stored.iter_mut().skip(part * BATCH_ROWS);
+            for (place, &len) in places.take(entries.batch_rows(part).len()).zip(&lengths) {
+                (*place, rest) = rest
+                    .split_at_checked(len as usize)
+                    .ok_or_else(missing_row)?;
+            }
+        }
+    }
+    Ok(stored)
+}
+
+/// Appends the values of a batch of a column of variable length, a null row empty. Entries are
+/// taken from where they are stored, so the output is the only memory that grows with them.
 fn expand_bytes(
     view: &ColumnView<'_>,
     batch: usize,
     codes: &[u16],
     out: &mut ColumnVector,
 ) -> Result<()> {
-    let (entries, shared) = entries_of(view)?;
-    let encoding = by_id(entries.encoding())?;
-    let mut decoded: Vec<Option<ColumnVector>> = vec![None; entries.batches()];
-    for &code in codes {
-        let part = usize::from(code) / BATCH_ROWS;
-        if let Some(place @ None) = decoded.get_mut(part) {
-            let mut values = ColumnVector::new(ColumnType::Bytes);
-            encoding
-                .decode_batch(shared, part, &mut values)
-                .map_err(|error| offset_by(error, shared_at(view)))?;
-            *place = Some(values);
-        }
-    }
-    let entry = |code: u16| {
-        let code = usize::from(code);
-        let values = decoded.get(code / BATCH_ROWS)?.as_ref()?;
-        as_bytes(&values.data).ok()?.get(code % BATCH_ROWS)
+    let (entries, _) = entries_of(view)?;
+    let at = shared_at(view);
+    let table = match entries.encoding() {
+        EncodingId::FSST => Some(fsst::table_of(&entries).map_err(|error| offset_by(error, at))?),
+        _ => None,
     };
+    let stored = stored_entries(&entries, codes).map_err(|error| offset_by(error, at))?;
 
     // The size is known and checked before memory is taken: a short code may stand for a long
     // entry. A null row counts for nothing, whatever its code.
+    const UNKNOWN: usize = usize::MAX;
+    let mut sizes = vec![UNKNOWN; stored.len()];
     let rows = view.batch_rows(batch);
     let mut total = 0;
     for (row, &code) in rows.clone().zip(codes) {
-        if !view.is_null(row) {
-            total += entry(code).ok_or_else(|| no_entry(view, batch))?.len();
-            if total > MAX_BATCH_BYTES {
-                return Err(corrupt(
-                    "values that decode to more than a batch",
-                    view.batch_offset(batch) as u64,
-                ));
-            }
+        if view.is_null(row) {
+            continue;
+        }
+        let code = usize::from(code);
+        let (Some(&entry), Some(size)) = (stored.get(code), sizes.get_mut(code)) else {
+            return Err(no_entry(view, batch));
+        };
+        if *size == UNKNOWN {
+            *size = match &table {
+                Some(table) => table.decoded_len(entry, at)?,
+                None => entry.len(),
+            };
+        }
+        total += *size;
+        if total > MAX_BATCH_BYTES {
+            return Err(corrupt(
+                "values that decode to more than a batch",
+                view.batch_offset(batch) as u64,
+            ));
         }
     }
+
     let values = as_bytes_mut(&mut out.data)?;
-    values.bytes.reserve_exact(total);
+    values.bytes.resize(total, 0);
     values.offsets.reserve(rows.len());
+    let mut written = 0;
     for (row, &code) in rows.zip(codes) {
-        let value = if view.is_null(row) {
-            &[]
-        } else {
-            entry(code).ok_or_else(|| no_entry(view, batch))?
-        };
-        values.push(value)?;
+        if !view.is_null(row) {
+            let entry = stored.get(usize::from(code)).ok_or_else(missing_row)?;
+            let room = values.bytes.get_mut(written..).ok_or_else(missing_row)?;
+            written += match &table {
+                Some(table) => table.expand(entry, room),
+                None => {
+                    let to = room.get_mut(..entry.len()).ok_or_else(missing_row)?;
+                    to.copy_from_slice(entry);
+                    entry.len()
+                }
+            };
+        }
+        values.offsets.push(written as u32);
     }
     Ok(())
 }

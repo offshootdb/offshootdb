@@ -178,7 +178,7 @@ pub(super) fn estimate_by_share(
 }
 
 /// The bytes of one batch of values, which must be exactly what its lengths say.
-fn values_of<'a>(
+pub(super) fn values_of<'a>(
     view: &ColumnView<'a>,
     batch: usize,
     lengths: &mut [u32; SLOTS],

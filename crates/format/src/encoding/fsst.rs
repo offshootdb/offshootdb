@@ -371,7 +371,7 @@ fn pick_sample<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Vec<&'a [u
 }
 
 /// A symbol table as a reader uses it. It is on the stack, so reading it takes no memory.
-struct Symbols {
+pub(super) struct Symbols {
     words: [u64; 256],
     /// 0 for a code without a symbol.
     lens: [u8; 256],
@@ -409,7 +409,7 @@ impl Symbols {
 
     /// The bytes one value decodes to. Checks every code, so that [`Symbols::expand`] cannot
     /// fail. `at` is where `codes` starts, for the offset of an error.
-    fn decoded_len(&self, codes: &[u8], at: usize) -> Result<usize> {
+    pub(super) fn decoded_len(&self, codes: &[u8], at: usize) -> Result<usize> {
         let (mut size, mut next) = (0usize, 0usize);
         while let Some(&code) = codes.get(next) {
             if code == ESCAPE {
@@ -434,7 +434,7 @@ impl Symbols {
     /// bytes, and gives how many it wrote. A code copies 8 bytes while `out` has room for them,
     /// so bytes behind the value may change.
     #[inline]
-    fn expand(&self, codes: &[u8], out: &mut [u8]) -> usize {
+    pub(super) fn expand(&self, codes: &[u8], out: &mut [u8]) -> usize {
         let (mut written, mut next) = (0usize, 0usize);
         while let Some(&code) = codes.get(next) {
             let Some(room) = out.get_mut(written..) else {
@@ -464,7 +464,7 @@ impl Symbols {
 }
 
 /// The table of a column, which is its whole shared part.
-fn table_of(view: &ColumnView<'_>) -> Result<Symbols> {
+pub(super) fn table_of(view: &ColumnView<'_>) -> Result<Symbols> {
     let shared = view.shared();
     let at = shared_at(view);
     let (table, used) = Symbols::parse(shared).map_err(|error| offset_by(error, at))?;
@@ -477,7 +477,7 @@ fn table_of(view: &ColumnView<'_>) -> Result<Symbols> {
 /// The codes of one batch, which must be exactly what its lengths say, and where they start in
 /// the column data. A value takes at most two codes a byte, so those of a batch take at most
 /// twice what a batch decodes to.
-fn codes_of<'a>(
+pub(super) fn codes_of<'a>(
     view: &ColumnView<'a>,
     batch: usize,
     lengths: &mut [u32; SLOTS],
