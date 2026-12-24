@@ -1,4 +1,6 @@
-Status: draft, not signed
+Status: signed, version 1, on 24 December 2026 by het-dave
+
+**Changing this document** (contracts C1). A later change needs a new format version or, before Gate 1 only, a new signature by the owner. A later milestone may add a section for its own reserved ids; the owner's merge signs it.
 
 # Block format, version 1
 
@@ -981,19 +983,23 @@ These do **not** force it, because a version 1 reader refuses them with `NotSupp
 
 ## 17. Open questions
 
-The default holds until the owner decides.
+None. The owner answered all nine at signing (18).
 
-| Question | Default | How to settle it |
-|---|---|---|
-| What is the largest single value? | 1 GiB, as PostgreSQL | Owner, at signing |
-| Is a trained zstd dictionary stored inside each block that uses it? | Yes, so a read never needs a second disk round for it | Owner, at signing |
-| Is a short last batch padded to 1,024? | Yes (spec 13) | M04-S5 measures the waste |
-| Up to which size does a value stay in the block? | 8 KB (spec 13). A writer setting, not a format rule | M04-S5 |
-| Is 64 KB the right block size? | 64 KB (spec 13). A writer setting | M04-S5 |
-| May `header_len` stay readable in a sealed block (section 10)? | Yes, the open header stays as it is | Owner, at signing |
-| `key_position` is one byte, so a block holds at most 255 key columns, but `TableSchema::validate` has no such limit | A writer refuses more than 255 | Owner; the schema check could take a limit, such as PostgreSQL's 32 |
-| A BitVector column of more than 67,108,864 bits has values over 8 MiB | It cannot be stored | Owner, or `vectors.md` (M18) |
-| An unknown type tag is `Corrupt`, so a new column type needs version 2. Should it be `NotSupported`? | Keep `Corrupt` | Owner, at signing |
+## 18. Decided by the owner
+
+On 24 December 2026, at signing. The reasons are in `docs/decisions/M03-S2.md`.
+
+| Question | Answer |
+|---|---|
+| What is the largest single value? | 1 GiB, as PostgreSQL |
+| Is a trained zstd dictionary stored inside each block that uses it? | Yes, so a read never needs a second disk round for it |
+| Is a short last batch padded to 1,024? | Yes (spec 13). M04-S5 measures the waste |
+| Up to which size does a value stay in the block? | 8 KB (spec 13). A writer setting, not a format rule. M04-S5 measures it |
+| Is 64 KB the right block size? | 64 KB (spec 13). A writer setting. M04-S5 measures it |
+| May `header_len` stay readable in a sealed block (section 10)? | Yes, the open header stays as it is |
+| `key_position` is one byte, so a block holds at most 255 key columns, but `TableSchema::validate` has no such limit | A writer refuses more than 255 |
+| A BitVector column of more than 67,108,864 bits has values over 8 MiB | It cannot be stored |
+| An unknown type tag is `Corrupt`, so a new column type needs version 2. Should it be `NotSupported`? | No, it stays `Corrupt` |
 
 ## Sources
 
