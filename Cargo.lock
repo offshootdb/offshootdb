@@ -815,6 +815,7 @@ version = "0.1.0"
 dependencies = [
  "base",
  "rand_chacha",
+ "serde_json",
  "testkit",
 ]
 
