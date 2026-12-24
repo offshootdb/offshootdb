@@ -580,7 +580,15 @@ mod tests {
             nullable = false\n";
         std::fs::write(lab.dir.join("lab/datasets/small.toml"), manifest).unwrap();
         lab.commit();
-        assert_eq!(run(&lab.args()), Err(Error::NotSupported("M04-S3")));
+        let result = run(&lab.args());
+        // The data file is not there, so a build with the Parquet reader fails at opening it.
+        #[cfg(feature = "rivals")]
+        assert!(
+            matches!(&result, Err(Error::Io { op: "open", path, .. }) if path.ends_with("small.parquet")),
+            "{result:?}"
+        );
+        #[cfg(not(feature = "rivals"))]
+        assert_eq!(result, Err(Error::NotSupported("M04-S3")));
         assert!(!lab.dir.join("work").exists(), "nothing was begun");
     }
 
