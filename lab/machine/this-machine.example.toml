@@ -1,0 +1,77 @@
+# This file describes no real machine. It is a template: the window script copies it to
+# lab/machine/this-machine.toml on each rented server and fills it in there.
+
+# Name of this machine in result files, chosen by us and never its host name. No command shows it.
+label = "lab-1"
+
+# Processor architecture. Shown by: uname -m
+arch = ""
+
+# Processor model name. Shown by: lscpu | grep 'Model name'
+cpu_model = ""
+
+# Physical cores, all sockets together. Shown by: lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l
+cores = 0
+
+# Hardware threads. Shown by: nproc --all
+threads = 0
+
+# Which of avx2, avx512f and avx512vbmi the processor has. Shown by: grep -o -w -E 'avx2|avx512f|avx512vbmi' /proc/cpuinfo | sort -u
+simd = []
+
+# RAM installed, in GB (not what is left free). Shown by: lsmem --summary=only
+ram_gb = 0
+
+# Kind of virtual machine found, "none" on a whole machine. Shown by: systemd-detect-virt
+virtualised = ""
+
+# Distribution name and version. Shown by: grep PRETTY_NAME /etc/os-release
+distro = ""
+
+# Kernel version. Shown by: uname -r
+kernel = ""
+
+# Device name of the drive that holds the system. Shown by: lsblk -o NAME,MODEL,SIZE,FSTYPE,MOUNTPOINTS
+system_drive = ""
+
+# Device name of the drive used only for the lab. Shown by: lsblk -o NAME,MODEL,SIZE,FSTYPE,MOUNTPOINTS
+lab_drive = ""
+
+# File system on the lab drive. Shown by: findmnt -no FSTYPE /lab
+lab_filesystem = ""
+
+# Mount options of the lab drive. Shown by: findmnt -no OPTIONS /lab
+lab_mount_options = ""
+
+# "yes", "no" or "unknown". No command shows it: look up the lab drive's model (lsblk -d -o NAME,MODEL) in its maker's data sheet.
+power_loss_protection = ""
+
+# "on", "off" or "unset" (not chosen, left as found). Shown by: cat /sys/devices/system/cpu/intel_pstate/no_turbo (1 is off) or /sys/devices/system/cpu/cpufreq/boost (1 is on), whichever exists
+turbo = "unset"
+
+# Folder for the work files of runs, on the lab drive. Shown by: findmnt -T /lab/work
+work_dir = "/lab/work"
+
+# Folder for the dataset files, on the lab drive. Shown by: findmnt -T /lab/datasets
+datasets_dir = "/lab/datasets"
+
+# Folder of the PostgreSQL 18 programs. Shown by: ls /usr/lib/postgresql/18/bin/postgres
+postgres_bin = "/usr/lib/postgresql/18/bin"
+
+# Speed of the lab drive by itself, measured before any of our software touches it.
+[fio]
+
+# 4 KB random read, queue depth 1: p50 in microseconds. Shown by: fio --name=qd1 --filename=/lab/fio.dat --size=200G --rw=randread --bs=4k --iodepth=1 --ioengine=io_uring --direct=1 --runtime=300 --time_based --percentile_list=50:99:99.9
+randread_qd1_p50_us = 0
+
+# The same read: p99 in microseconds. Shown by: the command above randread_qd1_p50_us, percentile 99.00
+randread_qd1_p99_us = 0
+
+# The same read: p99.9 in microseconds. Shown by: the command above randread_qd1_p50_us, percentile 99.90
+randread_qd1_p999_us = 0
+
+# Read p99 while the drive is also written (70% reads, queue depth 16), in microseconds. Shown by: fio --name=mixed --filename=/lab/fio.dat --size=200G --rw=randrw --rwmixread=70 --bs=4k --iodepth=16 --ioengine=io_uring --direct=1 --runtime=300 --time_based --percentile_list=50:99:99.9
+mixed_read_p99_us = 0
+
+# p99 of the sync after a 4 KB write, in microseconds. Shown by: fio --name=sync --filename=/lab/sync.dat --size=4G --rw=write --bs=4k --fdatasync=1 --ioengine=psync --runtime=60 --time_based
+sync_p99_us = 0
