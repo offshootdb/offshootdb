@@ -292,30 +292,34 @@ fn dictionary_bytes(view: &ColumnView<'_>, batch: usize) -> Result<(usize, usize
         return Err(corrupt("dictionary entries that cannot be", 0));
     }
     let factor = if coded { MAX_SYMBOL_BYTES } else { 1 };
-    let mut lengths = Vec::with_capacity(count);
-    for part in 0..entries.batches() {
-        let rows = entries.batch_rows(part).len();
-        let slots = lengths_of(&entries, part)?;
-        let of_rows = slots.iter().take(rows);
-        lengths.extend(of_rows.map(|&len| (len as usize).saturating_mul(factor)));
-    }
 
     let at = view.batch_offset(batch);
     let packed =
         Packed::<u16>::parse(view.batch(batch)?, false).map_err(|error| offset_by(error, at))?;
     let mut codes = [0; SLOTS];
     packed.unpack(&mut codes)?;
+    // As the decoder does, only the batches of entries that a code asks for are read.
+    let mut lengths: Vec<Option<[u32; SLOTS]>> = vec![None; entries.batches()];
     let mut bytes: usize = 0;
     for (row, &code) in view.batch_rows(batch).zip(&codes) {
-        if !view.is_null(row) {
-            let len = lengths
-                .get(usize::from(code))
-                .ok_or_else(|| corrupt("a code past the dictionary's entries", at as u64))?;
-            bytes = bytes.saturating_add(*len);
+        if view.is_null(row) {
+            continue;
         }
+        let no_entry = || corrupt("a code past the dictionary's entries", at as u64);
+        let code = usize::from(code);
+        let (part, index) = (code / BATCH_ROWS, code % BATCH_ROWS);
+        let cached = lengths.get_mut(part).filter(|_| code < count);
+        let cached = cached.ok_or_else(no_entry)?;
+        let slots = match cached {
+            Some(slots) => slots,
+            None => cached.insert(lengths_of(&entries, part)?),
+        };
+        let len = slots.get(index).ok_or_else(no_entry)?;
+        bytes = bytes.saturating_add((*len as usize).saturating_mul(factor));
     }
-    // The decoder keeps a slice and a size for each entry.
-    Ok((bytes.min(MAX_BATCH_BYTES), 32 * count))
+    // The decoder keeps a slice and a size for each entry, and this kept the lengths.
+    let kept = 32 * count + size_of::<[u32; SLOTS]>() * lengths.len();
+    Ok((bytes.min(MAX_BATCH_BYTES), kept))
 }
 
 impl<'a> BlockReader<'a> {
