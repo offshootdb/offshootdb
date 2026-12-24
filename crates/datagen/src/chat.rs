@@ -629,6 +629,14 @@ struct Voice {
 }
 
 impl Voice {
+    fn new(seed: u64) -> Voice {
+        Voice {
+            seed,
+            phrases: Zipf::new(STOCK_PHRASES),
+            prompts: Zipf::new(PROMPTS),
+        }
+    }
+
     /// The words of the stock phrase of a tenant with this number, the same every time.
     fn phrase(&self, tenant: u64, number: usize) -> Vec<&'static str> {
         let part = tenant * STOCK_PHRASES as u64 + number as u64;
@@ -807,11 +815,7 @@ impl ChatRows {
         ChatRows {
             groups: Groups::new(seed, "chat sessions", TENANTS, &SESSION_LENGTHS, rows),
             session: None,
-            voice: Voice {
-                seed,
-                phrases: Zipf::new(STOCK_PHRASES),
-                prompts: Zipf::new(PROMPTS),
-            },
+            voice: Voice::new(seed),
             pasted_sizes: Walk::new(&mut rng),
             rng,
             rare: Deck::new(DataRng::new(seed, "chat rare", 0), &RARE_MESSAGES),
@@ -1042,11 +1046,7 @@ mod tests {
 
     #[test]
     fn a_quarter_of_the_sentences_start_with_a_stock_phrase_of_the_tenant() {
-        let voice = Voice {
-            seed: 1,
-            phrases: Zipf::new(STOCK_PHRASES),
-            prompts: Zipf::new(PROMPTS),
-        };
+        let voice = Voice::new(1);
         let stock: Vec<String> = (0..STOCK_PHRASES)
             .map(|number| {
                 let mut phrase = String::new();
@@ -1068,6 +1068,29 @@ mod tests {
         assert!((2_300..=2_700).contains(&with), "{with} of 10,000");
         // The first phrase has 1 in H(300), about 6.3, of them.
         assert!((300..=500).contains(&first), "{first} of 10,000");
+    }
+
+    #[test]
+    fn a_system_message_is_one_of_its_tenants_20_prompts_unchanged() {
+        let voice = Voice::new(1);
+        let mut seen = 0;
+        for batch in Chat.rows(1, Scale(1)).unwrap() {
+            let batch = batch.unwrap();
+            for row in 0..batch.rows {
+                let value = |column: usize| batch.columns[column].get(row).unwrap();
+                if value(3) != Value::Text("system".into()) {
+                    continue;
+                }
+                let (Value::I64(tenant), Value::Text(body)) = (value(0), value(5)) else {
+                    panic!("a row of other types");
+                };
+                let tenant = tenant.unsigned_abs();
+                let own = (0..PROMPTS).any(|number| voice.prompt(tenant, number) == *body);
+                assert!(own, "row {row} of tenant {tenant}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
     }
 
     #[test]
