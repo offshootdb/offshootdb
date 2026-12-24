@@ -72,25 +72,37 @@ pub fn synthetic() -> Vec<Box<dyn Dataset>> {
 
 /// The size of a batch's rows before any encoding: a value of a fixed type at its width, a value
 /// of variable length (text, bytes, json, numeric) as its length plus 4, a null as 0.
+///
+/// Without a selection it looks at no row one by one, so that a measured decode may call it.
 pub fn raw_bytes(batch: &Batch) -> u64 {
     let columns = batch.columns.iter();
     columns
-        .map(|column| match &batch.selection {
-            Some(rows) => column_bytes(column, rows.iter().map(|&row| usize::from(row))),
-            None => column_bytes(column, 0..batch.rows),
-        })
+        .map(|column| column_bytes(column, batch.rows, batch.selection.as_deref()))
         .sum()
 }
 
-fn column_bytes(column: &ColumnVector, rows: impl Iterator<Item = usize>) -> u64 {
-    let present = rows.filter(|&row| !column.is_null(row));
+fn column_bytes(column: &ColumnVector, rows: usize, selection: Option<&[u16]>) -> u64 {
+    let present = |row: &u16| !column.is_null(usize::from(*row));
+    let count = match (selection, &column.validity) {
+        (Some(selected), _) => selected.iter().filter(|&row| present(row)).count(),
+        (None, Some(validity)) => validity.count_present(),
+        (None, None) => rows,
+    } as u64;
     let width = match &column.data {
         ColumnData::Numeric(values)
         | ColumnData::Text(values)
         | ColumnData::Bytes(values)
         | ColumnData::Json(values) => {
-            let lengths = present.filter_map(|row| values.get(row));
-            return lengths.map(|value| value.len() as u64 + 4).sum();
+            // A null row holds an empty value (`base::ColumnData`).
+            let lengths = match selection {
+                None => values.bytes.len() as u64,
+                Some(selected) => {
+                    let rows = selected.iter().filter(|&row| present(row));
+                    let values = rows.filter_map(|&row| values.get(usize::from(row)));
+                    values.map(|value| value.len() as u64).sum()
+                }
+            };
+            return lengths + 4 * count;
         }
         ColumnData::Bool(_) => 1,
         ColumnData::I16(_) => 2,
@@ -105,7 +117,7 @@ fn column_bytes(column: &ColumnVector, rows: impl Iterator<Item = usize>) -> u64
         ColumnData::HalfVector { dims, .. } => u64::from(*dims) * 2,
         ColumnData::BitVector { bits, .. } => u64::from(bits.div_ceil(8)),
     };
-    present.count() as u64 * width
+    count * width
 }
 
 #[cfg(test)]
