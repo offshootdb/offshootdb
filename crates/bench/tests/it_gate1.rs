@@ -1,10 +1,12 @@
-//! The verdict of gate 1 on records made by hand: each rule at its limit, what blocks it and what
-//! is not there.
+//! Gate 1's measurements and verdict: each rule at its limit, what blocks the gate and what is not
+//! there, on records made by hand; and the measurements themselves.
 
 // Tests are exempt from the ban of contracts A3.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
+use base::Error;
 use bench::gate1::verdict::{KIND, REAL, TARGET_FEATURES};
+use bench::gate1::{decode, size};
 use bench::record::{DatasetInfo, Drive, Fio, Machine, Metric, REHEARSAL, RunRecord};
 use bench::runs::{self, Condition, Verdict};
 use std::collections::BTreeMap;
@@ -436,4 +438,25 @@ fn a_number_that_is_not_there_fails_its_rule() {
             assert_eq!(failed.count(), 1, "{what}");
         }
     }
+}
+
+#[test]
+fn a_build_without_avx2_is_refused_on_a_processor_that_has_it() {
+    let refused = decode::check_instructions(true, false).unwrap_err();
+    let want = "set RUSTFLAGS=\"-C target-cpu=native\"";
+    assert_eq!(refused, Error::InvalidArgument(want.to_owned()));
+    for (processor, build) in [(true, true), (false, false), (false, true)] {
+        assert_eq!(decode::check_instructions(processor, build), Ok(()));
+    }
+    let features = decode::target_features();
+    assert!(features.starts_with(std::env::consts::ARCH), "{features}");
+}
+
+#[test]
+fn a_rival_may_cache_a_quarter_of_the_memory_and_at_least_1_gib() {
+    let meminfo = |kib: u64| format!("MemTotal:       {kib} kB\nMemFree:  1 kB\n");
+    assert_eq!(size::cache_bytes_of(&meminfo(64 << 20)), 16 << 30);
+    assert_eq!(size::cache_bytes_of(&meminfo(4 << 20)), 1 << 30);
+    assert_eq!(size::cache_bytes_of(&meminfo(1 << 20)), 1 << 30);
+    assert_eq!(size::cache_bytes_of(""), 1 << 30);
 }
