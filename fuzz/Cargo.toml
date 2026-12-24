@@ -2,6 +2,7 @@
 
 [workspace.dependencies]
 base = { path = "../crates/base" }
+format = { path = "../crates/format" }
 libfuzzer-sys = "0.4.13"
 
 [package]
@@ -16,6 +17,7 @@ cargo-fuzz = true
 
 [dependencies]
 base = { workspace = true, features = ["fuzzing"] }
+format = { workspace = true, features = ["fuzzing"] }
 libfuzzer-sys.workspace = true
 
 [profile.release]
@@ -31,6 +33,48 @@ bench = false
 [[bin]]
 name = "settings_parse"
 path = "fuzz_targets/settings_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_ints"
+path = "fuzz_targets/decode_ints.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_strings"
+path = "fuzz_targets/decode_strings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_floats"
+path = "fuzz_targets/decode_floats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_header"
+path = "fuzz_targets/block_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_open"
+path = "fuzz_targets/block_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "long_value"
+path = "fuzz_targets/long_value.rs"
 test = false
 doc = false
 bench = false
