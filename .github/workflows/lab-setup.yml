@@ -32,6 +32,9 @@ jobs:
       - name: Set up as a lab machine
         run: |
           cp lab/machine/this-machine.example.toml lab/machine/this-machine.toml
+          # The runner image ships this file with another mode than 0440, and setup.sh ends with
+          # `visudo -c`, which checks every file.
+          sudo chmod 0440 /etc/sudoers.d/runner
           sudo lab/machine/setup.sh
       - name: Rust
         run: rustup toolchain install
