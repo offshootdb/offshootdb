@@ -584,6 +584,7 @@ A milestone uses only ids in its own block, so parallel branches never clash. An
 | M28 (planned in M23) | none | none | none | 110 to 119 | 2800 to 2899 |
 | M29 (planned in M24) | none | 80 to 87 | 120 to 127 | none | 2900 to 2999 |
 | M30 (planned in M25) | none | none | none | 120 to 129 | 3000 to 3099 |
+| M33 (planned in M32) | none | none | 128 to 135 | 130 to 139 | 3300 to 3399 |
 
 User tables start at id 1,000. SQL clients see PostgreSQL's SQLSTATE codes; the numbers above are for logs and support.
 
@@ -601,6 +602,7 @@ User tables start at id 1,000. SQL clients see PostgreSQL's SQLSTATE codes; the 
 | `experimental.full_text` | M19 | Gate 4 |
 | `experimental.gpu` | M21 | Never by default; the owner decides after Gate 5 |
 | `experimental.change_feed`, `experimental.live_views`, `experimental.object_tier`, `experimental.graph` | M27 to M30 | Set by their own plans, and added by their own scaffolds |
+| `experimental.live_branches` | M33 | Set by its own plan (M32), and added by its own scaffold |
 
 Every switch of M07 to M21 is listed from M01 on with a `built` flag in `crates/base/src/settings/experimental.rs`, which each milestone's scaffold flips. Turning on one that is not built yet is `NotSupported`. A switched-off feature returns `NotSupported` and names the switch. It is never silently ignored: with `experimental.row_security` off, `ENABLE ROW LEVEL SECURITY` is an error. A database that already uses a feature refuses to open with its switch off. Merge notes (table 66) are the exception, because an ordinary fast-forward writes them too.
 
@@ -659,6 +661,7 @@ Anything else needs the owner's yes first, with its purpose, licence and size.
 8. **A block body is encrypted whole,** so a point read decrypts one block of about 64 KB. M08 measures the cost.
 9. **Lab machine:** a rented x86_64 Linux server with local NVMe, only in the windows of A12 (owner, 24 December 2026). An NVIDIA machine is rented twice, in M21-S11 and M22-S3, each time after the tests with the mock have passed, and a virtual machine near Neon's region for some hours in M17-S6. Building stops while a gate is open, as spec section 9 asks. No slice of the next phase starts early.
 10. **BranchBench:** the address in spec section 9 now holds the benchmark's second version. Gate 3 means commit `22dda59ca82da43dc56a2461568fd52a914523a2`. The repository showed no licence on 23 December 2026, so the owner asks its authors for permission first.
+11. **Added to the spec:** realtime for apps and live branches (owner, 24 December 2026). M32 plans them at the end of phase 6, and M33 and M34 build them. No other milestone moves.
 
 ## Part C. Rules every slice follows
 
