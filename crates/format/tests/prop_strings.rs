@@ -517,6 +517,25 @@ fn a_dictionary_takes_4096_distinct_values_and_no_more() {
     assert_eq!(encoding(DICTIONARY).estimate(&column), None);
 }
 
+#[test]
+fn the_estimate_of_large_entries_comes_from_a_part_of_them() {
+    for_each_seed(10, |seed| {
+        let mut rng = TestRng::new(seed);
+        // 600 KB of entries, each in two rows.
+        let pool: Vec<Vec<u8>> = (0..600).map(|_| rng.bytes(1_000)).collect();
+        let values: Vec<Option<Vec<u8>>> = pool.iter().chain(&pool).cloned().map(Some).collect();
+        let (_, input) = column(&mut rng, &values);
+        let mut bytes = Vec::new();
+        encoding(DICTIONARY).encode(&input, &mut bytes).unwrap();
+        let estimate = encoding(DICTIONARY).estimate(&input).unwrap();
+        assert!(
+            estimate.abs_diff(bytes.len()) <= bytes.len() / 20,
+            "{estimate} for {} bytes",
+            bytes.len()
+        );
+    });
+}
+
 /// The bytes of the symbol table at the start of `bytes` (`docs/format.md` 7.9).
 fn table_len(bytes: &[u8]) -> usize {
     let count = usize::from(bytes[0]);

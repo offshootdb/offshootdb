@@ -173,26 +173,43 @@ impl Plan {
             distinct,
         })
     }
+}
 
-    /// The column data of the entries: raw for a fixed class, and for bytes the smaller of plain
-    /// and FSST, plain when they are equal.
-    fn shared(&self) -> Result<Vec<u8>> {
-        let encoded = |id| -> Result<Vec<u8>> {
-            let mut out = Vec::new();
-            by_id(id)?.encode(&self.entries, &mut out)?;
-            Ok(out)
-        };
-        if StorageClass::of(&self.entries.data)? != StorageClass::Bytes {
-            return encoded(EncodingId::RAW);
-        }
-        let plain = encoded(EncodingId::PLAIN)?;
-        let fsst = encoded(EncodingId::FSST)?;
-        Ok(if fsst.len() < plain.len() {
-            fsst
-        } else {
-            plain
-        })
+/// The column data of these entries: raw for a fixed class, and for bytes the smaller of plain
+/// and FSST, plain when they are equal.
+fn shared_of(entries: &ColumnVector) -> Result<Vec<u8>> {
+    let encoded = |id| -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        by_id(id)?.encode(entries, &mut out)?;
+        Ok(out)
+    };
+    if StorageClass::of(&entries.data)? != StorageClass::Bytes {
+        return encoded(EncodingId::RAW);
     }
+    let plain = encoded(EncodingId::PLAIN)?;
+    let fsst = encoded(EncodingId::FSST)?;
+    Ok(if fsst.len() < plain.len() {
+        fsst
+    } else {
+        plain
+    })
+}
+
+/// The size of [`shared_of`], from at most 256 KB of the entries when they are bytes. `None` when
+/// a batch of the entries would be over 8 MiB, which no encoding takes.
+fn shared_size(entries: &ColumnVector) -> Option<usize> {
+    let Ok(values) = as_bytes(&entries.data) else {
+        return Some(shared_of(entries).ok()?.len());
+    };
+    for range in batch_ranges(values.len()) {
+        let bytes: usize = range
+            .map(|row| values.get(row).map_or(0, <[u8]>::len))
+            .sum();
+        if bytes > MAX_BATCH_BYTES {
+            return None;
+        }
+    }
+    plain::estimate_by_share(entries, |part| Some(shared_of(part).ok()?.len()))
 }
 
 /// The column of the entries, checked, with its own bytes.
@@ -360,8 +377,9 @@ impl Encoding for Dictionary {
         "dict"
     }
 
-    /// The exact size: the distinct values have to be found over the whole sample anyway, and a
-    /// part of the sample would count the entries more than once when scaled.
+    /// The distinct values and the codes are those of the whole sample, as a part of it would
+    /// count the entries more than once when scaled. The size is exact while the entries hold at
+    /// most 256 KB.
     fn estimate(&self, sample: &ColumnVector) -> Option<usize> {
         let rows = sample.len();
         if rows == 0 {
@@ -376,13 +394,18 @@ impl Encoding for Dictionary {
         for range in batch_ranges(rows) {
             batches.push(packed_size(plan.codes.get(range)?, false).ok()?);
         }
-        Some(column_len(rows, nulls, plan.shared().ok()?.len(), batches))
+        Some(column_len(
+            rows,
+            nulls,
+            shared_size(&plan.entries)?,
+            batches,
+        ))
     }
 
     fn encode(&self, column: &ColumnVector, out: &mut Vec<u8>) -> Result<()> {
         let filled = fill_nulls(column)?;
         let plan = Plan::of(column)?;
-        let shared = plan.shared()?;
+        let shared = shared_of(&plan.entries)?;
         let mut builder = ColumnBuilder::new(out, EncodingId::DICTIONARY, &filled)?;
         builder.set_shared(&shared)?;
         for batch in 0..builder.batches() {
