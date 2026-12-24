@@ -1,8 +1,9 @@
 //! The rules of a disk, as the doc comments of `Disk` and `DiskFile` give them. [`rules`] uses
-//! nothing but the `Env`, so that any disk can be put through it: the real one here, and the
-//! simulator from M01-S8 on. The tests after it are about the real disk alone.
+//! nothing but the `Env`, so that any disk can be put through it: the real one and the
+//! simulator's. The other tests are about the real disk alone.
 //!
-//! `TEST_SEED=<n>` picks the order and the places of the reads. The default is 1.
+//! `TEST_SEED=<n>` picks the order and the places of the reads, and the one seed of the
+//! simulator. The default is 1.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
@@ -524,6 +525,12 @@ fn run_rules(opts: RealOptions, expect_uring: bool) {
     let (env, info) = real_with(&dir.0, opts).unwrap();
     assert_eq!(info.uring, expect_uring, "{info:?}");
     rules(&env);
+}
+
+#[cfg(feature = "sim")]
+#[test]
+fn the_rules_hold_on_the_simulator() {
+    testkit::for_each_sim(20, |_| env::Faults::none(), |sim, _| rules(&sim.env()));
 }
 
 #[test]
