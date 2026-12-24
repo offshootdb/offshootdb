@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stands for fio: makes the probe file when asked to write it, and reports a read. FAKE_P99_NS
+# sets the 99th percentile.
+file=""
+rw=""
+out=""
+for arg in "$@"; do
+    case $arg in
+        --filename=*) file=${arg#*=} ;;
+        --rw=*) rw=${arg#*=} ;;
+        --output=*) out=${arg#*=} ;;
+    esac
+done
+[ -z "${FAKE_LOG:-}" ] || echo "fio $*" >>"$FAKE_LOG"
+if [ "$rw" = write ]; then
+    # 4 GiB that take no room: only the length of the file is looked at.
+    dd if=/dev/null of="$file" bs=1048576 seek=4096 2>/dev/null
+    exit 0
+fi
+cat >"$out" <<END
+{"jobs": [{"read": {"clat_ns": {"percentile":
+  {"50.000000": 71168, "99.000000": ${FAKE_P99_NS:-91136}, "99.900000": 130048}}}}]}
+END

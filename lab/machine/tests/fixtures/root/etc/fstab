@@ -1,0 +1,3 @@
+# A pretend /etc/fstab.
+UUID=0000-root / ext4 errors=remount-ro 0 1
+/swapfile none swap sw 0 0

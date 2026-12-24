@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands for systemd-detect-virt on a whole machine, which prints "none" and fails.
+echo none
+exit 1

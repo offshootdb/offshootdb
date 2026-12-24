@@ -1,0 +1,23 @@
+{
+  "label": "lab-test",
+  "cpu_model": "Fixture CPU 4-Core Processor",
+  "sockets": 1,
+  "cores": 4,
+  "threads": 8,
+  "simd": ["avx2", "avx512f", "avx512vbmi"],
+  "ram_bytes": 67386601472,
+  "swap_bytes": 0,
+  "kernel": "6.8.0-99-generic",
+  "distro": "Ubuntu 24.04.5 LTS",
+  "virtualised": "none",
+  "governor": "performance",
+  "turbo": false,
+  "smt": true,
+  "drives": [
+    {"name": "nvme0n1", "model": "FIXTURE NVME 480", "bytes": 480103981056, "scheduler": "none"},
+    {"name": "nvme1n1", "model": "FIXTURE NVME 1920", "bytes": 1920383410176, "scheduler": "none"}
+  ],
+  "filesystem": "ext4",
+  "mount_options": "rw,noatime,errors=remount-ro",
+  "fio": {"p50_us": 71.168, "p99_us": 91.136, "p999_us": 130.048, "taken_utc": "2026-01-02T03:04:05Z"}
+}

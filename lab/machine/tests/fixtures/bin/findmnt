@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands for "findmnt -n -o <column> --target <folder>". The options hold an address and a user
+# name, which facts.sh must not pass on.
+case ${3:-} in
+    FSTYPE) echo ext4 ;;
+    OPTIONS) echo 'rw,noatime,errors=remount-ro,addr=192.0.2.7,username=fixtureuser' ;;
+    *) exit 1 ;;
+esac

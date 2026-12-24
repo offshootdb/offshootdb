@@ -1,0 +1,17 @@
+#!/bin/sh
+# Stands for lscpu on the pretend machine: 4 cores, 8 threads, 1 socket.
+if [ "${1:-}" = "-p=CORE,SOCKET" ]; then
+    printf '%s\n' '# The following is the parsable format' '# Core,Socket' 0,0 1,0 2,0 3,0 0,0 1,0 2,0 3,0
+    exit 0
+fi
+cat <<'END'
+Architecture:                x86_64
+  CPU op-mode(s):            32-bit, 64-bit
+CPU(s):                      8
+Vendor ID:                   AuthenticAMD
+  Model name:                Fixture CPU 4-Core Processor
+    Thread(s) per core:      2
+    Core(s) per socket:      4
+    Socket(s):               1
+    Flags:                   fpu sse2 avx avx2 avx512f avx512dq avx512vbmi avx512_vbmi2
+END
