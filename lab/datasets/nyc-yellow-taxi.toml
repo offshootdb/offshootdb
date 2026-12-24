@@ -1,0 +1,152 @@
+# NYC TLC yellow taxi trips, January to March 2025.
+# The city publishes no hash and its addresses name no version: the hashes are of
+# the files as downloaded on 2026-12-24. A file the city changes is refused.
+# The data has no key of its own, so the key is the number of the row.
+# Every column, with its published value: floats stay floats. A name is the
+# published one in lower case.
+name = "nyc-yellow-taxi"
+kind = "table"
+licence = "no licence named; NYC Administrative Code 23-502(d): public data sets are made available without restrictions on their use"
+licence_url = "https://www.nyc.gov/main/terms-of-use"
+approved_by = "het-dave"
+approved_on = "2026-12-24"
+rows = 11198026
+key = ["#row"]
+
+[[files]]
+url = "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2025-01.parquet"
+file = "yellow_tripdata_2025-01.parquet"
+sha256 = "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a"
+bytes = 59158238
+
+[[files]]
+url = "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2025-02.parquet"
+file = "yellow_tripdata_2025-02.parquet"
+sha256 = "037cba555a73663f3a51a2c27816e40e3feb364769942bdf122b9da31e377bd3"
+bytes = 60343086
+
+[[files]]
+url = "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2025-03.parquet"
+file = "yellow_tripdata_2025-03.parquet"
+sha256 = "20c4b77cce457b7cfdae77c5069ca7dc91c167f876a41467f4502ab69487a186"
+bytes = 69964745
+
+[[columns]]
+source = "VendorID"
+name = "vendorid"
+type = "i32"
+nullable = false
+
+[[columns]]
+source = "tpep_pickup_datetime"
+name = "tpep_pickup_datetime"
+type = "timestamp"
+nullable = false
+
+[[columns]]
+source = "tpep_dropoff_datetime"
+name = "tpep_dropoff_datetime"
+type = "timestamp"
+nullable = false
+
+[[columns]]
+source = "passenger_count"
+name = "passenger_count"
+type = "i64"
+nullable = true
+
+[[columns]]
+source = "trip_distance"
+name = "trip_distance"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "RatecodeID"
+name = "ratecodeid"
+type = "i64"
+nullable = true
+
+[[columns]]
+source = "store_and_fwd_flag"
+name = "store_and_fwd_flag"
+type = "text"
+nullable = true
+
+[[columns]]
+source = "PULocationID"
+name = "pulocationid"
+type = "i32"
+nullable = false
+
+[[columns]]
+source = "DOLocationID"
+name = "dolocationid"
+type = "i32"
+nullable = false
+
+[[columns]]
+source = "payment_type"
+name = "payment_type"
+type = "i64"
+nullable = false
+
+[[columns]]
+source = "fare_amount"
+name = "fare_amount"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "extra"
+name = "extra"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "mta_tax"
+name = "mta_tax"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "tip_amount"
+name = "tip_amount"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "tolls_amount"
+name = "tolls_amount"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "improvement_surcharge"
+name = "improvement_surcharge"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "total_amount"
+name = "total_amount"
+type = "f64"
+nullable = false
+
+[[columns]]
+source = "congestion_surcharge"
+name = "congestion_surcharge"
+type = "f64"
+nullable = true
+
+[[columns]]
+source = "Airport_fee"
+name = "airport_fee"
+type = "f64"
+nullable = true
+
+[[columns]]
+source = "cbd_congestion_fee"
+name = "cbd_congestion_fee"
+type = "f64"
+nullable = false
