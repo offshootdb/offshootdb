@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands for systemd-run: runs what follows "--" at once, and notes how it was asked.
+if [ "${1:-}" = --version ]; then
+    echo 'systemd 255 (255.4)'
+    exit 0
+fi
+[ -z "${FAKE_LOG:-}" ] || echo "systemd-run $*" >>"$FAKE_LOG"
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    shift
+done
+shift
+exec "$@"
