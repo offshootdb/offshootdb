@@ -1,6 +1,6 @@
 # OffshootDB: development plan
 
-Prepared 23 December 2026, and reordered on 24 December so that servers are rented for as few hours as possible. This breaks `DATABASE_SPEC.md` into <!--n:milestones-->26 milestones and <!--n:slices-->212 slices. Each slice is one piece of work for one Claude Code session on Sonnet 5.6, with a prompt ready to paste. <!--n:hand-->25 of the slices are done by you.
+Prepared 23 December 2026, and reordered on 24 December so that servers are rented for as few hours as possible. This breaks `DATABASE_SPEC.md` into <!--n:milestones-->27 milestones and <!--n:slices-->215 slices. Each slice is one piece of work for one Claude Code session on Sonnet 5.6, with a prompt ready to paste. <!--n:hand-->26 of the slices are done by you.
 
 PHASE-MAP
 
@@ -95,6 +95,7 @@ Six short windows, and nothing between them. The rules are in [contracts A12](00
 | [M24 · Plan for the object storage tier](M24-object-storage.md) | 2 | 1 | 2 | M20 (Gate 4 approved) | never by itself, because these are documents. The feature goes live through M29, the milestone file written here. |
 | [M25 · Plan for graph queries](M25-graph.md) | 2 | 1 | 2 | M20 (Gate 4 approved) | never by itself, because these are documents. The feature goes live through M30, the milestone file written here. |
 | [M26 · Plan for natural language queries](M26-natural-language.md) | 2 | 1 | 2 | M20 (Gate 4 approved) | never by itself, because these are documents. The feature goes live through M31, the milestone file written here. |
+| [M32 · Plan for realtime apps and live branches](M32-realtime.md) | 3 | 1 | 3 | M23 (change feed and views signed) | never by itself, because these are documents. The features go live through M33 and M34, the milestone files written here. |
 <!--/table:milestones-->
 
 ## What can run at the same time
@@ -106,6 +107,7 @@ Six short windows, and nothing between them. The rules are in [contracts A12](00
 - **Phase 4:** M18, M19, M20 in order.
 - **Phase 5:** M21 with the mock, window 5, then M22 with the mock, window 6.
 - **Phase 6:** M23 to M26 in any order once their "Depends on" is met. The spec asks for a separate plan before each, so these hold design slices and your sign-off only. They write the build plans as M27 to M31.
+- **Last of all:** M32, once M23 is signed. It plans realtime for apps and live branches, and writes the build plans M33 and M34. They are built after M27 and M28.
 
 ## Where each feature of the spec is built
 
@@ -138,6 +140,8 @@ Six short windows, and nothing between them. The rules are in [contracts A12](00
 | Object storage tier | M24-S1 | set by its own plan |
 | Graph queries | M25-S1 | set by its own plan |
 | Natural language queries | M26-S1 | set by its own plan |
+| Live branches (added by the owner, contracts B25) | M32-S1 | set by its own plan |
+| Realtime for apps (added by the owner, contracts B25) | M32-S2 | set by its own plan |
 
 ## Open points
 
@@ -158,6 +162,7 @@ These came up while the plan was written. None blocks M01.
 - **Retry keys pile up on `main`** while branches are open, because removing them would count as a change to `main`. The default accepts the growth.
 - **Gate limits the spec leaves open:** T2 at 1,000 reads a second, T4 at 50 searches a second, crash and power-cut counts, and "meaningfully slower" as more than 5%. You sign them in the gate checklists before the first number exists.
 - **Gate 5 compares with one CPU core,** because no slice builds parallel query plans on the CPU. The result also shows the factor against all cores.
+- **What the change feed owes to live branches.** Before you sign the feed in M23-S2, read "What the feed must give" in [M32](M32-realtime.md). Its first point matters even without M32: if confirmations are commits on `main`, anybody who follows `main` blocks every fast-forward.
 
 **Not in this plan**
 
