@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case $1 in
+    -t) ;;
+    -T)
+        echo "port 22"
+        if [ -f "$FAKE/machine/passwords-on" ]; then
+            echo "passwordauthentication yes"
+        else
+            echo "passwordauthentication no"
+        fi
+        ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# rsync -a -c [-e <shell>] <from> <to>, with the pretend machines' files on this computer.
+set -euo pipefail
+paths=()
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -e) shift 2 ;;
+        -*) shift ;;
+        *)
+            path=$1
+            # A "host:" in front of the path is dropped.
+            case ${path%%:*} in
+                */*) ;;
+                *) path=${path#*:} ;;
+            esac
+            paths+=("$path")
+            shift
+            ;;
+    esac
+done
+[ ! -f "$FAKE/down" ] || exit 12
+from=${paths[0]}
+to=${paths[1]}
+mkdir -p "$to"
+if [ -d "$from" ]; then
+    cp -R "${from%/}/." "$to/"
+else
+    cp "$from" "$to/"
+fi

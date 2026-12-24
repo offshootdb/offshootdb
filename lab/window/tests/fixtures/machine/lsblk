@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+m=$FAKE/machine
+flags=$1
+shift
+case $flags in
+    -dnbo)
+        dir=$m/disks/$(basename "$2")
+        case $1 in
+            TYPE) cat "$dir/type" ;;
+            SIZE) cat "$dir/size" ;;
+        esac
+        ;;
+    -nro)
+        dir=$m/disks/$(basename "$2")
+        case $1 in
+            MOUNTPOINT) cat "$dir/mounted" ;;
+            NAME)
+                basename "$2"
+                cat "$dir/children"
+                ;;
+        esac
+        ;;
+    -nsro)
+        name=$(basename "$2")
+        disk=$(printf '%s' "$name" | sed 's/p[0-9]*$//')
+        if [ "$1" = NAME ]; then
+            echo "$name"
+            [ "$disk" = "$name" ] || echo "$disk"
+        else
+            [ "$disk" = "$name" ] || echo "$name part"
+            echo "$disk disk"
+        fi
+        ;;
+    -dnro)
+        for dir in "$m"/disks/*; do
+            echo "$(basename "$dir") $(cat "$dir/type")"
+        done
+        ;;
+    -d) printf 'NAME    MODEL                 SIZE\nnvme0n1 TESTDRIVE SYSTEM     894G\nnvme1n1 TESTDRIVE LAB 7TB   1.7T\n' ;;
+    *) exit 2 ;;
+esac

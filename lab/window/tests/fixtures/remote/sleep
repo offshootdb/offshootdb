@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# With FAKE_SLEEP_MAX, the program that sleeps for that many times is ended: that is how a test
+# ends watch.
+set -euo pipefail
+if [ -n "${FAKE_SLEEP_MAX:-}" ]; then
+    count=$(($(cat "$FAKE/sleeps" 2>/dev/null || echo 0) + 1))
+    echo "$count" >"$FAKE/sleeps"
+    [ "$count" -lt "$FAKE_SLEEP_MAX" ] || kill "$PPID"
+    exit 0
+fi
+exec /bin/sleep "$@"

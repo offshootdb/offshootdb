@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >>"$FAKE/machine/mkfs.log"
+for device in "$@"; do :; done
+echo "$device" >"$FAKE/machine/label"
+echo 'LABEL="lab" TYPE="ext4"' >"$FAKE/machine/disks/$(basename "$device")/blkid"

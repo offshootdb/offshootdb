@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" != -n ] || shift
+if [ -f "$FAKE/no-sudo" ]; then
+    echo "sudo: a password is required" >&2
+    exit 1
+fi
+SUDO_USER=$(id -un) exec "$@"

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# curl ... -o <file> <url>: serves $FAKE/web/<last part of the url>, going on from what the file
+# holds. With $FAKE/cut it stops after half.
+set -euo pipefail
+out="" url=""
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -o)
+            out=$2
+            shift 2
+            ;;
+        -C | --retry | --retry-delay | --speed-limit | --speed-time) shift 2 ;;
+        -*) shift ;;
+        *)
+            url=$1
+            shift
+            ;;
+    esac
+done
+from=$FAKE/web/${url##*/}
+have=0
+[ ! -f "$out" ] || have=$(($(wc -c <"$out")))
+echo "$url from $have" >>"$FAKE/curl.log"
+size=$(($(wc -c <"$from")))
+if [ -f "$FAKE/cut" ]; then
+    rm "$FAKE/cut"
+    head -c $((size / 2)) "$from" >"$out"
+    exit 18
+fi
+tail -c +$((have + 1)) "$from" >>"$out"

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Writes the JSON that check-machine reads. $FAKE/machine/p99 is the queue depth 1 p99.
+set -euo pipefail
+out="" file=""
+for word in "$@"; do
+    case $word in
+        --output=*) out=${word#*=} ;;
+        --filename=*) file=${word#*=} ;;
+    esac
+done
+echo "fio $*" >>"$FAKE/machine/fio.log"
+: >"$file"
+p99=$(cat "$FAKE/machine/p99" 2>/dev/null || echo 90)
+cat >"$out" <<JSON
+{"jobs": [{"read": {"clat_ns": {"percentile": {"50.000000": 70000, "99.000000": $((p99 * 1000)), "99.900000": 900000}}},
+           "sync": {"lat_ns": {"percentile": {"99.000000": 3000000}}}}]}
+JSON

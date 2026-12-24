@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# The cargo calls of the step functions and of the long run.
+set -euo pipefail
+echo "cargo $* [RUSTFLAGS=${RUSTFLAGS:-}]" >>"$FAKE/cargo.log"
+args="$*"
+case $args in
+    *"-- dataset verify "*) echo "verified ${args##* }" ;;
+    *"-- list") cat "$FAKE/runs" ;;
+    *"-- run gate1 "*)
+        cat "$FAKE/gate1-says"
+        exit "$(cat "$FAKE/gate1-code")"
+        ;;
+    *"-- report "*) echo "# report of ${args##*-- report }" ;;
+    *"-- judge gate1 "*)
+        cat "$FAKE/judge-says"
+        exit "$(cat "$FAKE/judge-code")"
+        ;;
+    *"--example show -- "*)
+        dataset=${args##*--example show -- }
+        echo "fingerprint of ${dataset%% *}: $(cat "$FAKE/fingerprint" 2>/dev/null || echo 1)"
+        ;;
+    "xtask nightly groups") echo '["base","format"]' ;;
+    "xtask nightly suites") echo '["planted"]' ;;
+    "xtask nightly fuzz "* | "xtask sim "* | "xtask nightly slow" | "test -p bench --features rivals")
+        echo "ran in $HOME/somewhere: $args"
+        if [ -f "$FAKE/fail" ] && [[ $args == *"$(cat "$FAKE/fail")"* ]]; then
+            echo "TEST_SEED=42 FAILED"
+            exit 1
+        fi
+        ;;
+    *) exit 0 ;;
+esac

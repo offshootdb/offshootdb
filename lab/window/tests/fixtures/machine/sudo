@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" != -n ] || shift
+SUDO_USER=$(id -un) exec "$@"

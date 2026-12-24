@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Keeps the body of the issue it is asked to open.
+set -euo pipefail
+echo "gh $*" >>"$FAKE/gh.log"
+while [ "$#" -gt 0 ]; do
+    [ "$1" != --body-file ] || cp "$2" "$FAKE/issue.md"
+    shift
+done

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+grep -q '^LABEL=lab ' "$LAB_ROOT/etc/fstab"
+cp "$FAKE/machine/label" "$FAKE/machine/lab-mounted"
