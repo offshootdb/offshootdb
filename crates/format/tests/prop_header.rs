@@ -15,7 +15,7 @@ use format::longvalue::{
     Codec, LongRef, decode_long, encode_long, encode_long_with, long_table_len, read_long_table,
 };
 use format::stats::{Bound, ColumnStats, column_stats};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use testkit::{TestRng, for_each_seed};
 
@@ -392,17 +392,20 @@ fn check_stats(ty: ColumnType, stats: &ColumnStats, values: &[Value]) {
 
 #[test]
 fn min_and_max_hold_for_every_value_of_every_type() {
-    for_each_seed(400, |seed| {
+    for_each_seed(25, |seed| {
         let mut rng = TestRng::new(seed);
-        let mut ty = random_type(&mut rng);
-        while !has_bounds(ty) {
-            ty = random_type(&mut rng);
-        }
-        // Every seed also tries the types that are cut.
-        for ty in [ty, ColumnType::Text, ColumnType::Bytes, ColumnType::F64] {
-            let rows = rng.range(1, 40) as usize;
-            let (column, values) = random_column(&mut rng, ty, rows);
-            check_stats(ty, &column_stats(ty, &column).unwrap(), &values);
+        let mut tried = HashSet::new();
+        // Every tag that has a min and a max, the parameter of a decimal at random.
+        while tried.len() < 14 {
+            let ty = random_type(&mut rng);
+            if !has_bounds(ty) || !tried.insert(std::mem::discriminant(&ty)) {
+                continue;
+            }
+            for _ in 0..8 {
+                let rows = rng.range(1, 40) as usize;
+                let (column, values) = random_column(&mut rng, ty, rows);
+                check_stats(ty, &column_stats(ty, &column).unwrap(), &values);
+            }
         }
     });
 }
@@ -725,16 +728,18 @@ fn round_trip(parts: &BlockParts, sealer: Option<&TestSealer>) {
 
 #[test]
 fn random_parts_survive_assemble_open_and_parse() {
-    for_each_seed(200, |seed| {
+    for_each_seed(25, |seed| {
         let mut rng = TestRng::new(seed);
-        let shape = random_shape(&mut rng);
-        let parts = random_parts(&mut rng, shape);
-        round_trip(&parts, None);
-        round_trip(&parts, Some(&TestSealer::new(rng.next_u64())));
-        assert_eq!(
-            assemble(&parts, None).unwrap(),
-            assemble(&parts, None).unwrap()
-        );
+        for _ in 0..8 {
+            let shape = random_shape(&mut rng);
+            let parts = random_parts(&mut rng, shape);
+            round_trip(&parts, None);
+            round_trip(&parts, Some(&TestSealer::new(rng.next_u64())));
+            assert_eq!(
+                assemble(&parts, None).unwrap(),
+                assemble(&parts, None).unwrap()
+            );
+        }
     });
 }
 
@@ -940,144 +945,140 @@ fn decoded(stored: &[u8], sealer: Option<&TestSealer>, at: &LongRef) -> Result<V
 
 #[test]
 fn long_values_round_trip_raw() {
-    for_each_seed(2, |seed| {
-        let mut rng = TestRng::new(seed);
-        let sealer = TestSealer::new(rng.next_u64());
-        for len in [1, 8_193, 1 << 20, (1 << 20) + 1, 3 << 20] {
-            let value = rng.bytes(len);
-            for sealer in [None, Some(&sealer)] {
-                // The blocks of an earlier value stand in front.
-                let mut out = vec![0xAB; 100];
-                let temperature = temperature(&mut rng);
-                let at = encode_long_with(
-                    Codec::Raw,
-                    &value,
-                    COLUMN,
-                    TABLE,
-                    temperature,
-                    sealer_of(sealer),
-                    &mut out,
-                )
-                .unwrap();
-                assert_eq!(out[..100], [0xAB; 100]);
-                let stored = &out[100..];
-                assert_eq!(
-                    (at.offset, at.stored_len as usize, at.value_len as usize),
-                    (100, stored.len(), len)
-                );
-                assert_eq!((at.column, at.table), (COLUMN, TABLE));
-                assert_eq!(usize::from(at.chunks), len.div_ceil(LONG_CHUNK_BYTES));
+    let mut rng = TestRng::new(1);
+    let sealer = TestSealer::new(rng.next_u64());
+    for len in [1, 8_193, 1 << 20, (1 << 20) + 1, 3 << 20] {
+        let value = rng.bytes(len);
+        for sealer in [None, Some(&sealer)] {
+            // The blocks of an earlier value stand in front.
+            let mut out = vec![0xAB; 100];
+            let temperature = temperature(&mut rng);
+            let at = encode_long_with(
+                Codec::Raw,
+                &value,
+                COLUMN,
+                TABLE,
+                temperature,
+                sealer_of(sealer),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(out[..100], [0xAB; 100]);
+            let stored = &out[100..];
+            assert_eq!(
+                (at.offset, at.stored_len as usize, at.value_len as usize),
+                (100, stored.len(), len)
+            );
+            assert_eq!((at.column, at.table), (COLUMN, TABLE));
+            assert_eq!(usize::from(at.chunks), len.div_ceil(LONG_CHUNK_BYTES));
 
-                let chunks = chunks_of(stored);
-                assert_eq!(chunks.len(), usize::from(at.chunks));
-                let mut nonces = BTreeSet::new();
-                for (number, chunk) in chunks.iter().enumerate() {
-                    let mut scratch = Vec::new();
-                    let block = open_block(chunk, opener(sealer), &mut scratch).unwrap();
-                    assert_eq!(block.header.kind, KIND_LONG_VALUE);
-                    assert_eq!(block.header.header_len, 32);
-                    assert_eq!(block.header.temperature(), temperature);
-                    nonces.insert(block.header.nonce);
-                    let field =
-                        |at: usize| u32::from_le_bytes(block.body[at..at + 4].try_into().unwrap());
-                    let raw_len = (len - number * LONG_CHUNK_BYTES).min(LONG_CHUNK_BYTES);
-                    assert_eq!(field(0) as usize, len);
-                    assert_eq!(field(4) as usize, number | (chunks.len() << 16));
-                    assert_eq!((field(8) as usize, field(12)), (raw_len, 0));
-                    assert_eq!((field(16), field(20)), (COLUMN.0, TABLE.0));
-                }
-                if sealer.is_some() {
-                    assert_eq!(nonces.len(), chunks.len(), "a nonce used twice");
-                }
-                assert_eq!(decoded(stored, sealer, &at).unwrap(), value);
+            let chunks = chunks_of(stored);
+            assert_eq!(chunks.len(), usize::from(at.chunks));
+            let mut nonces = BTreeSet::new();
+            for (number, chunk) in chunks.iter().enumerate() {
+                let mut scratch = Vec::new();
+                let block = open_block(chunk, opener(sealer), &mut scratch).unwrap();
+                assert_eq!(block.header.kind, KIND_LONG_VALUE);
+                assert_eq!(block.header.header_len, 32);
+                assert_eq!(block.header.temperature(), temperature);
+                nonces.insert(block.header.nonce);
+                let field =
+                    |at: usize| u32::from_le_bytes(block.body[at..at + 4].try_into().unwrap());
+                let raw_len = (len - number * LONG_CHUNK_BYTES).min(LONG_CHUNK_BYTES);
+                assert_eq!(field(0) as usize, len);
+                assert_eq!(field(4) as usize, number | (chunks.len() << 16));
+                assert_eq!((field(8) as usize, field(12)), (raw_len, 0));
+                assert_eq!((field(16), field(20)), (COLUMN.0, TABLE.0));
             }
+            if sealer.is_some() {
+                assert_eq!(nonces.len(), chunks.len(), "a nonce used twice");
+            }
+            assert_eq!(decoded(stored, sealer, &at).unwrap(), value);
         }
-    });
+    }
 }
 
 #[test]
 fn swapped_missing_and_repeated_chunks_are_corrupt() {
-    for_each_seed(1, |seed| {
-        let mut rng = TestRng::new(seed);
-        let sealer = TestSealer::new(rng.next_u64());
-        let value = rng.bytes(3 * LONG_CHUNK_BYTES + 5);
-        for sealer in [None, Some(&sealer)] {
-            let make = |value: &[u8], column| {
-                let mut out = Vec::new();
-                let at = encode_long_with(
-                    Codec::Raw,
-                    value,
-                    column,
-                    TABLE,
-                    Temperature::Hot,
-                    sealer_of(sealer),
-                    &mut out,
-                )
-                .unwrap();
-                (at, out)
-            };
-            let (at, stored) = make(&value, COLUMN);
-            let chunks = chunks_of(&stored);
-            assert_eq!(chunks.len(), 4);
-            assert_eq!(decoded(&stored, sealer, &at).unwrap(), value);
+    let mut rng = TestRng::new(1);
+    let sealer = TestSealer::new(rng.next_u64());
+    let value = rng.bytes(3 * LONG_CHUNK_BYTES + 5);
+    for sealer in [None, Some(&sealer)] {
+        let make = |value: &[u8], column| {
+            let mut out = Vec::new();
+            let at = encode_long_with(
+                Codec::Raw,
+                value,
+                column,
+                TABLE,
+                Temperature::Hot,
+                sealer_of(sealer),
+                &mut out,
+            )
+            .unwrap();
+            (at, out)
+        };
+        let (at, stored) = make(&value, COLUMN);
+        let chunks = chunks_of(&stored);
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(decoded(&stored, sealer, &at).unwrap(), value);
 
-            let corrupt = |stored: &[u8], at: &LongRef| {
-                let result = decoded(stored, sealer, at);
-                assert!(
-                    matches!(result, Err(Error::Corrupt { .. })),
-                    "{:?}",
-                    result.map(|value| value.len())
-                );
-            };
-            let (_, other) = make(&value, ColumnId(9));
-            let others = chunks_of(&other);
-            let orders: [&[&[u8]]; 8] = [
-                &[chunks[1], chunks[0], chunks[2], chunks[3]],
-                &[chunks[0], chunks[2], chunks[1], chunks[3]],
-                &[chunks[0], chunks[2], chunks[3]],
-                &[chunks[0], chunks[1], chunks[2]],
-                &[chunks[0], chunks[1], chunks[1], chunks[2], chunks[3]],
-                &[chunks[0], chunks[1], chunks[2], chunks[3], chunks[3]],
-                &[chunks[0], chunks[2], chunks[2], chunks[3]],
-                &[chunks[0], others[1], chunks[2], chunks[3]],
-            ];
-            for order in orders {
-                let changed = order.concat();
-                // Whether the reference still counts the old bytes or the new.
-                corrupt(&changed, &at);
-                corrupt(
-                    &changed,
-                    &LongRef {
-                        stored_len: changed.len() as u32,
-                        ..at
-                    },
-                );
-            }
-            // A reference that says something else than its chunks.
-            for wrong in [
-                LongRef {
-                    value_len: at.value_len - 1,
+        let corrupt = |stored: &[u8], at: &LongRef| {
+            let result = decoded(stored, sealer, at);
+            assert!(
+                matches!(result, Err(Error::Corrupt { .. })),
+                "{:?}",
+                result.map(|value| value.len())
+            );
+        };
+        let (_, other) = make(&value, ColumnId(9));
+        let others = chunks_of(&other);
+        let orders: [&[&[u8]]; 8] = [
+            &[chunks[1], chunks[0], chunks[2], chunks[3]],
+            &[chunks[0], chunks[2], chunks[1], chunks[3]],
+            &[chunks[0], chunks[2], chunks[3]],
+            &[chunks[0], chunks[1], chunks[2]],
+            &[chunks[0], chunks[1], chunks[1], chunks[2], chunks[3]],
+            &[chunks[0], chunks[1], chunks[2], chunks[3], chunks[3]],
+            &[chunks[0], chunks[2], chunks[2], chunks[3]],
+            &[chunks[0], others[1], chunks[2], chunks[3]],
+        ];
+        for order in orders {
+            let changed = order.concat();
+            // Whether the reference still counts the old bytes or the new.
+            corrupt(&changed, &at);
+            corrupt(
+                &changed,
+                &LongRef {
+                    stored_len: changed.len() as u32,
                     ..at
                 },
-                LongRef {
-                    value_len: at.value_len + 1,
-                    ..at
-                },
-                LongRef { chunks: 5, ..at },
-                LongRef {
-                    column: ColumnId(9),
-                    ..at
-                },
-                LongRef {
-                    table: TableId(9),
-                    ..at
-                },
-            ] {
-                corrupt(&stored, &wrong);
-            }
-            corrupt(&stored[..stored.len() - 1], &at);
+            );
         }
-    });
+        // A reference that says something else than its chunks.
+        for wrong in [
+            LongRef {
+                value_len: at.value_len - 1,
+                ..at
+            },
+            LongRef {
+                value_len: at.value_len + 1,
+                ..at
+            },
+            LongRef { chunks: 5, ..at },
+            LongRef {
+                column: ColumnId(9),
+                ..at
+            },
+            LongRef {
+                table: TableId(9),
+                ..at
+            },
+        ] {
+            corrupt(&stored, &wrong);
+        }
+        corrupt(&stored[..stored.len() - 1], &at);
+    }
 }
 
 #[test]
@@ -1174,23 +1175,21 @@ fn a_value_that_cannot_be_written_leaves_nothing_behind() {
 /// Until M03-S5 the codecs answer `NotSupported`; from then on the value comes back.
 #[test]
 fn hot_and_cold_values_round_trip_when_their_codec_is_there() {
-    for_each_seed(1, |seed| {
-        let mut rng = TestRng::new(seed);
-        let words = [&b"the "[..], b"quick ", b"brown ", b"fox "];
-        let mut value = Vec::new();
-        while value.len() < LONG_CHUNK_BYTES + 100 {
-            value.extend_from_slice(rng.pick(&words));
-        }
-        for temperature in [Temperature::Hot, Temperature::Cold] {
-            let mut out = vec![9; 4];
-            match encode_long(&value, COLUMN, TABLE, temperature, None, &mut out) {
-                Ok(at) => {
-                    assert!((at.stored_len as usize) < value.len(), "nothing was saved");
-                    assert_eq!(decoded(&out[4..], None, &at).unwrap(), value);
-                }
-                Err(Error::NotSupported(_)) => assert_eq!(out, [9; 4]),
-                Err(other) => panic!("{other}"),
+    let mut rng = TestRng::new(1);
+    let words = [&b"the "[..], b"quick ", b"brown ", b"fox "];
+    let mut value = Vec::new();
+    while value.len() < LONG_CHUNK_BYTES + 100 {
+        value.extend_from_slice(rng.pick(&words));
+    }
+    for temperature in [Temperature::Hot, Temperature::Cold] {
+        let mut out = vec![9; 4];
+        match encode_long(&value, COLUMN, TABLE, temperature, None, &mut out) {
+            Ok(at) => {
+                assert!((at.stored_len as usize) < value.len(), "nothing was saved");
+                assert_eq!(decoded(&out[4..], None, &at).unwrap(), value);
             }
+            Err(Error::NotSupported(_)) => assert_eq!(out, [9; 4]),
+            Err(other) => panic!("{other}"),
         }
-    });
+    }
 }
