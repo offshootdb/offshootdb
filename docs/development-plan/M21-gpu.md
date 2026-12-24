@@ -12,14 +12,14 @@ How it works, in short. The planner looks for a connected part of a query, such 
 
 This file has one slice more than its brief. M21-S10 teaches the engine to hand out stored blocks and lets scans use free memory as a cache. Without it every row would be unpacked by the processor first, and the card could never be five times faster.
 
-**The machine costs money by the hour.** Write M21-S1, M21-S8, M21-S10 and most of M21-S3 on your own computer: a mock card does the same work slowly in ordinary code. M21-S3 to M21-S7 and M21-S9 need the rented machine for the second half of their check. The device tests take at most 2 GB of the card, so the sessions of one stage can share it.
+**No card until the code is finished.** A mock card does the same work slowly in ordinary code, so M21-S1 to M21-S10 are written and tested on your own computer. NVIDIA's compiler needs no card either: every kernel is compiled in the Linux VM before it is merged. Only M21-S11 rents a machine, window 5 of contracts A12, estimated at 15 hours, between 8 and 30. It runs the device tests of all slices on a real card. They check answers, not speed, so a virtual machine with one whole card is enough. That machine is deleted before any repair starts. Until M21-S11 has passed, no kernel counts as working, and nothing in M22 starts.
 
 ## Slice map
 
 | Slice | Title | Kind | Stage | Runs after |
 |---|---|---|---|---|
 | M21-S1 | Write docs/gpu.md | Build | 1 | none |
-| M21-S2 | Choose own kernels or cuDF, and rent the NVIDIA machine | Owner | 2 | M21-S1 |
+| M21-S2 | Choose own kernels or cuDF | Owner | 2 | M21-S1 |
 | M21-S3 | Scaffold: GPU crate, C table, mock device | Build | 3 | M21-S2 |
 | M21-S4 | Decode on the GPU | Build | 4 | M21-S3 |
 | M21-S5 | Filter and aggregate | Build | 4 | M21-S3 |
@@ -28,6 +28,7 @@ This file has one slice more than its brief. M21-S10 teaches the engine to hand 
 | M21-S8 | Cost model and placement | Build | 4 | M21-S3 |
 | M21-S10 | Stored blocks for the card, and warm scans | Build | 4 | M21-S3 |
 | M21-S9 | Wiring, fallback and equal results | Build | 5 | M21-S4, M21-S5, M21-S6, M21-S7, M21-S8, M21-S10 |
+| M21-S11 | First run on a real card | Owner | 6 | M21-S9 |
 
 ## M21-S1 Write docs/gpu.md
 
@@ -80,7 +81,7 @@ Build, one section each, with these names:
 9. "Cost model". Inputs, formula and guards as M21-S8 describes in the plan.
 10. "Settings, counters, EXPLAIN": gpu.mode (session: off, auto, force), gpu.library, gpu.device, gpu.memory_bytes, gpu.chunk_bytes, gpu.streams, gpu.feed_tasks, gpu.max_result_bytes, gpu.allow_sealed; metrics gpu_steps_total, gpu_steps_rerun_total, gpu_steps_declined_total, gpu_steps_busy_total, gpu_sent_bytes, gpu_received_bytes, gpu_transfer_micros, gpu_kernel_micros; view sys.gpu; how to keep one session on the CPU.
 11. "Testing without a card". The mock, and GPU_TEST_FAULTS, read by both modules when a device opens: oom=N, lost=N; mock only: wrong=digit|row|null|zero|float|swap|overflow:N, mem=BYTES, link=BYTES_PER_SECOND:NANOS, slow=GROUP:PERCENT. lost=N is how a test takes the card away.
-12. "Building and running": `cargo rustc -p gpu --release --features cuda --crate-type cdylib`, the same with mock; a static musl program cannot load a library (M16-S7), so the card needs a dynamic glibc build; the service settings PrivateDevices and MemoryDenyWriteExecute need a drop-in.
+12. "Building and running": `cargo rustc -p gpu --release --features cuda --crate-type cdylib`, the same with mock; compiling needs the toolkit but no card, also on aarch64 Linux, if NVIDIA's page says so for the chosen version; a static musl program cannot load a library (M16-S7), so the card needs a dynamic glibc build; the service settings PrivateDevices and MemoryDenyWriteExecute need a drop-in.
 13. "Own kernels or cuDF": features, what it lacks (our encodings, value ids, our rules for errors), size on disk, extra libraries and their licences, Linux only, effort. "Licences and versions": CUDA toolkit, driver, oldest card generation, what NVIDIA's agreement says about shipping the static CUDA runtime, and the toolkit's header libraries Thrust, CUB and libcu++. Read each on its official page and note address and date. Write nothing from memory; unknown stays "not found".
 14. "Open questions", each with a default: the choice above; header libraries (yes); module in the core (yes, for now); sealed data on the card (no); oldest generation.
 
@@ -106,7 +107,7 @@ Rules for this session. Follow every one.
 13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
 ```
 
-## M21-S2 Choose own kernels or cuDF, and rent the NVIDIA machine
+## M21-S2 Choose own kernels or cuDF
 
 - **Kind:** Owner
 - **Category:** Owner decision
@@ -116,24 +117,21 @@ Rules for this session. Follow every one.
 ### Files
 
 - Change: `docs/gpu.md`
-- Change: `docs/gpu-machine.md`
 - Add: `docs/decisions/M21-S2.md`
 
 ### How
 
 1. Read `docs/gpu.md` and decide the open questions, first of all whether we write our own kernels.
 2. Work out one small case of the float rule by hand.
-3. Rent one machine with an NVIDIA card, by the hour, with a spending limit.
-4. Check that the card, its slot and the tools are what you pay for.
-5. Paste the prompt with your answers.
+3. Paste the prompt with your answers. Nothing is rented yet.
 
 ### Why
 
-The spec leaves the choice of cuDF to you, and says that the module may one day be a paid part. The machine is the most expensive one of the whole plan, so it is rented only after the design is clear.
+The spec leaves the choice of cuDF to you, and says that the module may one day be a paid part. The card's generation and the version of NVIDIA's tools are fixed here too, because the kernels are compiled for them long before a card is rented.
 
 ### Impact
 
-The next seven slices know what to build and where to test it. It unblocks M21-S3. Red tier: it signs the rule for equal answers and an exception for unsafe code.
+The next eight slices know what to build. It unblocks M21-S3. Red tier: it signs the rule for equal answers and an exception for unsafe code.
 
 ### Owner checklist
 
@@ -144,21 +142,17 @@ The next seven slices know what to build and where to test it. It unblocks M21-S
 - [ ] Decide whether rows of an encrypted database may lie readable in the memory of the card. Default: no.
 - [ ] Check the float rule by hand: add 0.1, 0.2 and 0.3 from left to right and from right to left with `python3 -c "print((0.1+0.2)+0.3, 0.1+(0.2+0.3), 2*3*2**-53*0.6)"`. Good result: the two sums differ, and by less than the third number. Decide whether you accept that `sum` and `avg` of floats may differ in the last digits between the two paths. PostgreSQL gives the same warning for parallel plans.
 - [ ] Accept or refuse unsafe code in two files of `crates/gpu` (`host.rs` and `device.rs`). Without it no C library can be called.
-- [ ] Fill the empty column of `docs/gpu-machine.md` for two or three offers, with today's prices from the providers' own pages. Take a dedicated machine whose card has the generation `docs/gpu.md` asks for. Set the spending limit and a reminder first.
-- [ ] Rent it. Install the driver and the CUDA toolkit of the version in `docs/gpu.md` by NVIDIA's own guide. `nvidia-smi` shows one card and no process. `nvcc --version` shows the version.
-- [ ] Look at the slot: `nvidia-smi --query-gpu=name,memory.total,driver_version,pcie.link.gen.max,pcie.link.width.max --format=csv`. Good result: width 16. A narrower slot makes Gate 5 worthless; give the machine back.
-- [ ] Put Rust, git, this repository and Claude Code on it, and run `cargo xtask check base` there. It ends with `CHECK PASSED`.
-- [ ] Register the machine as a self-hosted runner with the label `gpu`, under a user without sudo, as you did for `lab` in M02-S7. Leave the repository variable `GPU_RUNNER` off until M21-S9 is merged.
-- [ ] Stop the machine if the provider then stops charging. Write down how.
+- [ ] Fix the oldest card generation and the toolkit version. Look first which cards can be rented by the hour today, and choose a generation that has at least two offers. Install that toolkit in the Linux VM, without a driver, by NVIDIA's own guide: `nvcc --version` shows the version.
+- [ ] Rent nothing. That is M21-S11, after all kernels are merged.
 
 ### Prompt
 
 ```text
 You are working in the OffshootDB repository. This is slice M21-S2 of docs/development-plan/M21-gpu.md.
 
-Read first: docs/gpu.md; docs/gpu-machine.md; docs/decisions/README.md; docs/development-plan/00-contracts.md A1, A10, B18, B22, B23 and C5; DATABASE_SPEC.md 6.8, 7, 8.1 and 13.
+Read first: docs/gpu.md; docs/decisions/README.md; docs/development-plan/00-contracts.md A1, A10, B18, B22, B23 and C5; DATABASE_SPEC.md 6.8, 7, 8.1 and 13.
 
-Goal: Record the owner's decisions on the GPU design and the rented machine. This slice is documents only. You record; you do not judge or improve.
+Goal: Record the owner's decisions on the GPU design. This slice is documents only. You record; you do not judge or improve.
 
 Results from the owner (fill in before pasting):
 - Date and GitHub login: ____
@@ -170,15 +164,12 @@ Results from the owner (fill in before pasting):
 - Unsafe code in crates/gpu/src/host.rs and crates/gpu/src/device.rs accepted (yes or no): ____
 - crates/gpu may be used by crates/sql, as docs/gpu.md says (yes or no): ____
 - Oldest card generation, toolkit version: ____
-- Machine: card, card memory, driver, link generation and width, processor, RAM, drive: ____
-- Output of `cargo xtask check base` on it, last line: ____
-- Runner labelled gpu registered (yes or no): ____
-- How to stop paying, and whether the disk is kept: ____
+- nvcc runs in the Linux VM without a card (yes or no, and the version it prints): ____
 - Exact text changes to docs/gpu.md, or "none": ____
 - Decision (signed or not signed): ____
 
 Files:
-  - Change docs/gpu.md, docs/gpu-machine.md
+  - Change docs/gpu.md
   - Add docs/decisions/M21-S2.md
 
 Build:
@@ -186,8 +177,7 @@ Build:
 2. If the decision is "not signed", or unsafe code or the use of crates/gpu by crates/sql is refused, write only docs/decisions/M21-S2.md with the reasons, leave the status line as it is, and say that M21-S1 has to run again.
 3. If the owner chose cuDF or a paid module: record it, sign the document if they say so, and write as the first line of the decision file: "M21-S3 to M21-S7 must be planned anew before anyone starts them". Change no other file of the plan.
 4. If it is signed: apply the listed text changes to docs/gpu.md word for word. If one contradicts another part of the document or contracts B18, stop and show both places. Then set the first line to "Status: signed by <login> on <date>, version 1", and move every answered question from "Open questions" to a section "Decided by the owner".
-5. docs/gpu-machine.md: add a section "The machine" with the facts above. No price, address, account or host name.
-6. docs/decisions/M21-S2.md, in the format of contracts A10: each decision with the owner's reason, what was rejected, date and login. Then a list of what M21-S3 takes over: toolkit version, card generations for the compiler, header libraries yes or no, the default of gpu.allow_sealed. Then a list for the owner: contracts A1 (place of crates/gpu) and B23 (CUDA toolkit, header libraries, who uses libloading) do not say this yet.
+5. docs/decisions/M21-S2.md, in the format of contracts A10: each decision with the owner's reason, what was rejected, date and login. Then a list of what M21-S3 takes over: toolkit version, card generations for the compiler, header libraries yes or no, the default of gpu.allow_sealed. Then a list for the owner: contracts A1 (place of crates/gpu) and B23 (CUDA toolkit, header libraries, who uses libloading) do not say this yet.
 
 Check: none (documents only)
 
@@ -311,7 +301,7 @@ Rules for this session. Follow every one.
 2. Write a mock card in ordinary Rust that offers the same table and can be told to fail.
 3. Finish the pieces every later slice needs: moving rows to the card and back, picking rows, and numbers that stand for texts.
 4. Add every other module as a stub that says "not possible here", so the planner never uses it.
-5. Show on the rented machine that memory, copies and the first two steps work on the real card.
+5. Compile everything with NVIDIA's compiler, which needs no card, so that the first rented hour finds wrong behaviour and not typing mistakes.
 
 ### Why
 
@@ -319,7 +309,7 @@ Six slices build next at the same time. If each wrote its own copying and error 
 
 ### Impact
 
-M21-S4 to M21-S8 and M21-S10 can start together, most of them without a card. With the switch off nothing changes. Red tier: it holds unsafe code at a C border. Read `host.rs` and `device.rs`.
+M21-S4 to M21-S8 and M21-S10 can start together, all of them without a card. With the switch off nothing changes. Red tier: it holds unsafe code at a C border. Read `host.rs` and `device.rs`.
 
 ### Prompt
 
@@ -363,7 +353,7 @@ Tests to write:
 - prop_gpu_chunk.rs (property): every supported type to the card and back, nulls and masks included, bit for bit.
 - it_gpu_off.rs: switch off: no library, no task, settings as in 2. fuzz_quick.rs: gpu_column, plan_column on any bytes.
 
-Check: `cargo xtask check base gpu engine search sql --fuzz gpu_column`, then on the NVIDIA machine `cargo test -p gpu --release --features cuda,mock`
+Check: `cargo xtask check base gpu engine search sql --fuzz gpu_column`, then in the Linux VM, with the toolkit and no card, `cargo test -p gpu --release --features cuda,mock --no-run`. M21-S11 runs it on a card
 
 Hot path: `cargo xtask bench sql_point` before and after.
 
@@ -454,13 +444,13 @@ Tests to write:
 - prop_visible.rs (property): random blocks with several branches, up to 3,000 versions of a key over many batches, deletes, all bounds, keys of one to three fixed-width columns: the mask equals a plain rule written from contracts B5 in the test.
 - unit: BatchDesc has 64 bytes on both sides; cut inputs of every length; the corpus holds one column per encoding.
 
-Check: `cargo xtask check gpu --fuzz gpu_column`, then on the NVIDIA machine `cargo test -p gpu --release --features cuda,mock --test prop_decode --test prop_visible`
+Check: `cargo xtask check gpu --fuzz gpu_column`, then in the Linux VM, with the toolkit and no card, `cargo test -p gpu --release --features cuda,mock --test prop_decode --test prop_visible --no-run`. M21-S11 runs it on a card
 
-Hot path: `cargo bench -p gpu --features cuda --bench gpu_decode` on the NVIDIA machine. Save the first numbers in the decision file.
+Hot path: `cargo bench -p gpu --features cuda --bench gpu_decode`. M21-S11 runs it and keeps the first numbers.
 
 Do not build: reading blocks from the engine or giving out value ids (M21-S10), decoding of plain, FSST or zstd text on the card, a new encoding or any change in crates/format.
 
-Done when: card, mock and format reader agree in every bit, and no damaged byte harms the device.
+Done when: mock and format reader agree in every bit, no damaged byte harms the device, the kernels compile without a warning, and the same tests are ready for the card (M21-S11).
 
 Rules for this session. Follow every one.
 1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
@@ -555,9 +545,9 @@ Tests to write:
 - prop_gpu_program.rs (property): random trees of prop_expr.rs over random batches, masks and lookups: equal bits to eval(); when eval() fails the card flags, and when it does not the card never flags. supports() accepts over half of them.
 - prop_gpu_agg.rs (property): FragmentSpec with raw chunks against exec/hashagg.rs: equal rows; float sums inside the documented bound, and the largest gap printed; keep_best with a CPU Sort above equals no keep_best; wrong=digit in the mock is found.
 
-Check: `cargo xtask check gpu sql`, then on the NVIDIA machine `cargo test -p gpu --release --features cuda,mock --test prop_eval --test prop_group`
+Check: `cargo xtask check gpu sql`, then in the Linux VM, with the toolkit and no card, `cargo test -p gpu --release --features cuda,mock --test prop_eval --test prop_group --no-run`. M21-S11 runs it on a card
 
-Hot path: `cargo bench -p gpu --features cuda --bench gpu_group` there.
+Hot path: `cargo bench -p gpu --features cuda --bench gpu_group`, run by M21-S11.
 
 Do not build: placement (M21-S8), sorting, joins (M21-S6), a compiler at run time.
 
@@ -650,13 +640,13 @@ Tests to write:
 - prop_gpu_join.rs (property): FragmentSpecs with one to three joins, host and card build sides, text keys, against exec/hashjoin.rs on the same batches: equal bags for every kind. wrong=row and wrong=null in the mock are each found.
 - unit: supports() for 40 key pairs.
 
-Check: `cargo xtask check gpu sql`, then on the NVIDIA machine `cargo test -p gpu --release --features cuda,mock --test prop_join`
+Check: `cargo xtask check gpu sql`, then in the Linux VM, with the toolkit and no card, `cargo test -p gpu --release --features cuda,mock --test prop_join --no-run`. M21-S11 runs it on a card
 
-Hot path: `cargo bench -p gpu --features cuda --bench gpu_join` on the NVIDIA machine. Save the first numbers in the decision file.
+Hot path: `cargo bench -p gpu --features cuda --bench gpu_join`. M21-S11 runs it and keeps the first numbers.
 
 Do not build: joins larger than the card's memory in parts, sort-merge joins, the choice of sides (M11-S9 made it), placement (M21-S8), expression kernels (M21-S5).
 
-Done when: every kind equals the double loop on all seeds and devices, one repeated key costs memory only for its own rows, and a full card is an OutOfMemory and nothing worse.
+Done when: every kind equals the double loop on all seeds with the mock, the kernels compile without a warning, one repeated key costs memory only for its own rows, and a full card is an OutOfMemory and nothing worse.
 
 Rules for this session. Follow every one.
 1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
@@ -750,9 +740,9 @@ Tests to write:
 - prop_gpu_knn.rs (property): random tables with a policy, branch, own filters, equal vectors, 0 to 300 outer rows, inner and left: rows, order and distances equal the Apply on the CPU.
 - unit: 20 plans matches() must take or refuse.
 
-Check: `cargo xtask check gpu search sql --sim vector_build`, then on the NVIDIA machine `cargo test -p gpu --release --features cuda,mock --test prop_vector`
+Check: `cargo xtask check gpu search sql --sim vector_build`, then in the Linux VM, with the toolkit and no card, `cargo test -p gpu --release --features cuda,mock --test prop_vector --no-run`. M21-S11 runs it on a card
 
-Hot path: `cargo bench -p gpu --features cuda --bench gpu_vector` there; `cargo xtask bench vector_centres` before and after, which must not get slower.
+Hot path: `cargo bench -p gpu --features cuda --bench gpu_vector`, run by M21-S11; `cargo xtask bench vector_centres` before and after, which must not get slower.
 
 Do not build: search through the codes of an index on the card, placement (M21-S8), other clustering, new bytes on disk.
 
@@ -969,7 +959,6 @@ Rules for this session. Follow every one.
 ### Files
 
 - Change: `Cargo.lock`
-- Change: `.github/workflows/nightly.yml`
 - Change: `crates/sql/Cargo.toml`
 - Change: `crates/sql/src/database.rs`
 - Change: `crates/sql/src/gpu/loader.rs`
@@ -984,6 +973,9 @@ Rules for this session. Follow every one.
 - Add: `crates/sql/tests/it_gpu_trade.rs`
 - Add: `crates/sql/tests/it_gpu_explain.rs`
 - Add: `crates/sql/tests/it_gpu_load.rs`
+- Add: `lab/window/window-5.sh`
+- Add: `lab/window/tests/window-5.sh`
+- Change: `lab/window/README.md`
 
 ### How
 
@@ -991,7 +983,7 @@ Rules for this session. Follow every one.
 2. Write the operator that runs a fragment and, whatever goes wrong, runs the ordinary operators instead.
 3. Show in `EXPLAIN` and in a view what ran on the card, what was copied and what was done again.
 4. Run thousands of random queries on both paths and compare every row and every error.
-5. Break the card in every way the mock knows, and repeat the main tests on the real one every night.
+5. Break the card in every way the mock knows, and write the script that repeats the main tests on a real one in window 5.
 
 ### Why
 
@@ -999,20 +991,20 @@ Each part was tested alone. The promise to the user is about the whole: the same
 
 ### Impact
 
-Large queries use the card when `experimental.gpu` is on. It completes M21 and unblocks M22. Red tier: it decides when an answer from the card is trusted. Read `gpu_ops.rs` and the list of faults that must be found.
+Large queries use the card when `experimental.gpu` is on. It unblocks M21-S11, the first run on a real card. Red tier: it decides when an answer from the card is trusted. Read `gpu_ops.rs` and the list of faults that must be found.
 
 ### Prompt
 
 ```text
 You are working in the OffshootDB repository. This is slice M21-S9 of docs/development-plan/M21-gpu.md.
 
-Read first: docs/gpu.md (signed), all of it; docs/development-plan/00-contracts.md A2 to A4, A9, B9, B14, B18, B22 and C6; the M21 files in docs/decisions/; all of crates/sql/src/gpu/ and crates/gpu/src/; crates/sql/src/exec/build.rs, exec/gpu_ops.rs, opt/explain.rs, opt/gpu_cost.rs and sysviews/mod.rs; crates/sql/tests/support/queries.rs, prop_plans.rs and trade/; docs/development-plan/M22-gpu-gate.md; .github/workflows/nightly.yml.
+Read first: docs/gpu.md (signed), all of it; docs/development-plan/00-contracts.md A2 to A4, A9, B9, B14, B18, B22 and C6; the M21 files in docs/decisions/; all of crates/sql/src/gpu/ and crates/gpu/src/; crates/sql/src/exec/build.rs, exec/gpu_ops.rs, opt/explain.rs, opt/gpu_cost.rs and sysviews/mod.rs; crates/sql/tests/support/queries.rs, prop_plans.rs and trade/; docs/development-plan/M22-gpu-gate.md; lab/window/ and contracts A12.
 
 Goal: Load the module safely, run fragments with the CPU as a net below them, show what happened, and prove equal results on random plans with every fault.
 
 Files:
-  - Change Cargo.lock, .github/workflows/nightly.yml, crates/sql/Cargo.toml, crates/sql/src/database.rs, crates/sql/src/gpu/loader.rs, crates/sql/src/exec/gpu_ops.rs, crates/sql/src/exec/counters.rs, crates/sql/src/opt/explain.rs, crates/sql/src/index/vector.rs, crates/sql/src/sysviews/mod.rs
-  - Add crates/sql/src/sysviews/gpu.rs, crates/sql/tests/prop_gpu_plans.rs, crates/sql/tests/it_gpu_faults.rs, crates/sql/tests/it_gpu_trade.rs, crates/sql/tests/it_gpu_explain.rs, crates/sql/tests/it_gpu_load.rs
+  - Change Cargo.lock, lab/window/README.md, crates/sql/Cargo.toml, crates/sql/src/database.rs, crates/sql/src/gpu/loader.rs, crates/sql/src/exec/gpu_ops.rs, crates/sql/src/exec/counters.rs, crates/sql/src/opt/explain.rs, crates/sql/src/index/vector.rs, crates/sql/src/sysviews/mod.rs
+  - Add crates/sql/src/sysviews/gpu.rs, crates/sql/tests/prop_gpu_plans.rs, crates/sql/tests/it_gpu_faults.rs, crates/sql/tests/it_gpu_trade.rs, crates/sql/tests/it_gpu_explain.rs, crates/sql/tests/it_gpu_load.rs, lab/window/window-5.sh, lab/window/tests/window-5.sh
 
 Build:
 1. loader.rs. GpuHost::start, called by Database::open only with experimental.gpu on: one env Task opens library and device, runs the self-test and transfer::measure, then says Ready. Opening the database never waits for it. No library, driver or device, another version, a static program: Off with a reason, one log line, no error, no second try. The self-test runs each step on small inputs with answers written in the code; one wrong bit is Off, code 2104. close() waits for running fragments, then closes the device.
@@ -1028,7 +1020,7 @@ Build:
 6. counters.rs, explain.rs. A node on the card prints as "GPU Hash Join"; JSON gets "Place": "GPU". ANALYZE adds one line to the fragment's top node: chunks, stored and merged pieces, kB sent and received, transfer and kernel time; or "run again on the CPU: out of memory", "not used: smaller than planned", "not used: busy". Under a policy's Barrier none of these numbers: they count hidden rows (M15-S9).
 7. sysviews/gpu.rs, sys.gpu, one row, superusers only: state (off, starting, ready, lost), reason, device, driver, memory_bytes, memory_used_bytes, link_up and link_down as measured, steps, steps_rerun, steps_declined, steps_busy, sent_bytes, received_bytes, last_rerun_reason, module (real or mock).
 8. SET gpu.mode = 'force' without a ready host works and gives a notice with the reason.
-9. nightly.yml: a job on [self-hosted, gpu], only when the repository variable GPU_RUNNER is "on", never for pull requests: build the module, run crates/gpu's tests with cuda, then prop_gpu_plans and it_gpu_trade on it.
+9. window-5.sh, steps for kit.sh, no lab drive: setup with driver and toolkit of docs/gpu.md; one card of the signed generation, no other process; the module; all tests of crates/gpu with cuda; prop_gpu_plans and it_gpu_trade on the module; the gpu benches; trade data at scale 10, one total in auto and in off. A wrong answer is a finding. rehearse takes the mock.
 10. The tests take the module from TEST_GPU_LIBRARY if set, else the mock inside the process.
 
 Tests to write:
@@ -1040,13 +1032,118 @@ Tests to write:
 - it_gpu_explain.rs: each line of 6, text and JSON; a policy; sys.gpu; a new mode under a prepared statement.
 - it_gpu_load.rs, #[ignore = "slow"]: builds the mock as a library and loads it; a missing file, a file that is no library, another version, no setting: one log line, state Off, queries work.
 
-Check: `cargo xtask check gpu search sql --sim sql,txn`, then `cargo test -p sql --release --test it_gpu_load -- --ignored`, then on the NVIDIA machine build the module as docs/gpu.md says and run `TEST_GPU_LIBRARY=$PWD/target/release/libgpu.so cargo test -p sql --release --test prop_gpu_plans --test it_gpu_trade`
+Check: `cargo xtask check gpu search sql --sim sql,txn`, then `cargo test -p sql --release --test it_gpu_load -- --ignored`, then `lab/window/window-5.sh rehearse`, whose real step is `TEST_GPU_LIBRARY=$PWD/target/release/libgpu.so cargo test -p sql --release --test prop_gpu_plans --test it_gpu_trade`
 
 Hot path: `cargo xtask bench sql_point`, with the switch off and with it on.
 
 Do not build: claims about speed (M22), a package with the module, other constants in gpu_cost.rs. If a kernel is wrong, add the failing case, then stop and name its slice.
 
-Done when: every planted fault is found, no fault of the card reaches a client, and M21-S9.md names the differential test, its file, the seeds run on the card and those queries.
+Done when: every planted fault is found, no fault of the card reaches a client, and M21-S9.md names the differential test, its file, the seeds for the card and those queries.
+
+Rules for this session. Follow every one.
+1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
+2. Tests are part of the slice. Write every test named above in this session, beside the code. Behaviour without a test is not done.
+3. Run the check command above yourself and finish only when it passes. Paste its last lines unchanged. List anything it skipped on this machine, such as Linux-only tests on a Mac; CI runs those at merge. If the check is "none", say so.
+4. Never make a check pass by weakening it. Do not delete, ignore or loosen a test, raise a limit, lower a threshold, shrink a dataset, replace a golden file, or change a rival's settings or a gate. If one looks wrong, stop and explain why.
+5. Every random test prints the seed that replays it. When you find a bug, first add a test that fails on that seed or input, then fix the bug.
+6. Disk, time, randomness and background work go only through crates/env. Memory that grows with data holds a budget reservation. Bytes from disk, the network or a user are untrusted: return an error, never panic. Keep unsafe inside crates/kernels, the I/O modules of crates/env, the C boundary of crates/gpu (host.rs, device.rs) and the test allocator, with a SAFETY comment on each use.
+7. Change what is written to disk only as this slice says. Any other change needs a version bump, a new golden file, an updated format document and the owner's sign-off. Never write the product name to disk or the network.
+8. If this slice names a hot path, run its micro-benchmark before and after, and report both numbers with the machine and the command. They compare two versions on one machine and nothing more. Never say that a target (T1 to T6) or a gate is met; only a gate run on the lab machine shows that.
+9. Change only the files listed above, plus docs/decisions/<this slice>.md and a tests/regress_<this slice>.rs in a crate you change. If another file must change, stop and report which one and why. Add no dependency that is not named above. Copy no code from another database; record the paper or source of an idea in the decisions file.
+10. Nothing pretends to work. An unfinished or switched-off path returns NotSupported. Never invent a measurement, a test result or the outcome of a step that belongs to the owner.
+11. Do not create reviewer or verifier agents and do not use multi-agent workflows. Use another subagent only when this slice cannot be finished without one, on the cheapest model that can do its task, and say why you needed it.
+12. Commit in small steps on this slice's own branch, with the tests of the crates you changed passing at each commit. Do not push, merge, tag, publish or deploy unless the person running you asks. If two attempts do not fix the same failure, stop and report what you saw.
+13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
+```
+
+## M21-S11 First run on a real card
+
+- **Kind:** Owner
+- **Category:** Rental window 5
+- **Stage:** 6
+- **Runs after:** M21-S9
+
+### Files
+
+- Change: `docs/gpu-machine.md`
+- Add: `docs/decisions/M21-S11.md`
+
+### How
+
+1. Tick every box under "Ready to rent".
+2. Rent any x86_64 machine with one whole NVIDIA card of the signed generation, by the hour.
+3. Start `lab/window/window-5.sh`. It runs every device test of M21 on the card.
+4. Try the two things a script cannot judge, then delete the machine.
+5. If something is wrong, repair it at home with the mock, and rent again for a few hours. Paste the prompt.
+
+### Why
+
+A mock shows that the logic is right. Only a card shows that the kernels are. Kernels that have never run on a card will have faults, and a fault is cheapest on a small machine that is given back while you repair it.
+
+### Impact
+
+The GPU module has run on real hardware and gave the processor's answers. It completes M21 and unblocks M22. Red tier: kernels were merged without having run on a card, and this slice is the check on all of them.
+
+### Ready to rent
+
+- [ ] All slices of M21 up to M21-S9 are merged, CI is green, and every kernel compiles in the Linux VM without a warning.
+- [ ] `lab/window/window-5.sh rehearse` passed with the mock on the commit you will run.
+- [ ] You did the items of the milestone check below, "Break it on purpose" above all. If a planted fault was missed, rent nothing.
+- [ ] The commit is written down and frozen.
+- [ ] `docs/gpu-machine.md` has two or three offers with today's prices from the providers' own pages, stock, spending limit and the way to stop paying. The card must have the generation `docs/gpu.md` asks for. A shared machine is fine, a shared card is not. Do not rent from private people on a marketplace: this repository is not public. On 24 December 2026 AWS `g4dn.4xlarge` (T4) cost about 1.20 dollars an hour and `g6.4xlarge` (L4) about 1.32.
+
+### Owner checklist
+
+- [ ] Rent it with Ubuntu LTS and your SSH key. Then `lab/window/window-5.sh start --host <host> --commit <commit> --lab-drive none --hours 30`, and `lab/window/window-5.sh watch`.
+- [ ] After setup look at `lab/window/state/5/evidence/`: `nvidia-smi` shows one card and no process, `nvcc --version` the signed version.
+- [ ] Good result: every test of `crates/gpu` passes with `cuda`, and `prop_gpu_plans` and `it_gpu_trade` pass on the module. The benchmark numbers are first numbers for the decision file. They are no result; M22 measures.
+- [ ] Look at the total over `order_line` at scale 10: equal answers in `auto` and in `off`, and the plan of the first names GPU steps.
+- [ ] **Fill the card,** by hand: in a second window start a program that takes nearly all of the card's memory, for example a second server that runs a large join in force. The first server's queries stay right, and `last_rerun_reason` says that memory ran out.
+- [ ] **Unload the driver,** by hand: stop the server, then `sudo systemctl stop nvidia-persistenced; sudo rmmod nvidia_uvm`, and start the server again. It starts at once, logs one line that no device was found, and answers everything.
+- [ ] A test failed: let the script copy the failing seed or input, and delete the machine before you look for the reason. Repair it in a slice of its own, with the failing case as a test for mock and card. Then rent window 5 again and run all of it on the new commit.
+- [ ] When the script prints `SAFE TO DELETE`, delete the machine, check on the provider's page that billing has ended, and run `lab/window/window-5.sh close`.
+
+### Prompt
+
+```text
+You are working in the OffshootDB repository. This is slice M21-S11 of docs/development-plan/M21-gpu.md.
+
+Read first: docs/gpu.md; docs/gpu-machine.md; docs/decisions/README.md, M21-S2.md and M21-S4.md to M21-S9.md; docs/development-plan/00-contracts.md A10, A12, B18 and C6; lab/window/README.md.
+
+Results from the owner (fill in before pasting; the script wrote most of them to lab/window/state/5/evidence/):
+- Commit of the window: ____
+- Every box under "Ready to rent" ticked before renting (yes or no): ____
+- Machine: card, card memory, driver, toolkit, link generation and width, processor, RAM: ____
+- Tests of crates/gpu with cuda, passed and failed, last lines: ____
+- prop_gpu_plans and it_gpu_trade on the module, seeds and last lines: ____
+- First numbers of gpu_decode, gpu_group, gpu_join and gpu_vector, with their commands: ____
+- Total at scale 10: answers equal (yes or no), GPU steps named in the plan (yes or no): ____
+- Card filled by hand, driver unloaded by hand, outcome of each: ____
+- Faults found, with seed or input, or "none": ____
+- Earlier rentals of window 5 and what they found, or "none": ____
+- `SAFE TO DELETE` printed, machine deleted, hours paid: ____
+- Decided by (GitHub login) and date: ____
+
+Goal: Record what the first run on a real card showed. This slice is documents only. You record; you do not judge or improve.
+
+If a blank is empty, stop and ask for it. Never fill one in, and never round, correct or leave out a number.
+
+Files:
+  - Change docs/gpu-machine.md
+  - Add docs/decisions/M21-S11.md
+
+Write:
+1. docs/decisions/M21-S11.md, in the format of contracts A10. First paragraph: whether every device test passed on the card, on which commit, and whether M22 may start. It may start only when no fault is open.
+2. A table with one row per slice from M21-S3 to M21-S9: its device tests, passed or failed on the card, seeds.
+3. A section "Faults": each with its seed or input, the slice that owns the step, and the commit that repaired it. A fault without a repair is open, and named in the first paragraph.
+4. A section "First numbers": the benchmarks with command and machine, and the sentence that they compare with nothing and are no result.
+5. docs/gpu-machine.md: a section "The machine of window 5" with the facts above. No price, address, account or host name. Leave the list for Gate 5 as it is.
+
+Check: none (documents only)
+
+Do not build: code, a repair of a kernel, a claim about speed, a change to docs/gpu.md.
+
+Done when: a reader can tell from the first paragraph whether the kernels work on a card, and every fault has an owner.
 
 Rules for this session. Follow every one.
 1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
@@ -1066,13 +1163,10 @@ Rules for this session. Follow every one.
 
 ## Milestone check
 
-After every slice has merged, the owner does these by hand. The first three need no card.
+After M21-S9 has merged, the owner does these by hand, before anything is rented. None needs a card. What needs one is in the checklist of M21-S11.
 
 - **All tests:** `cargo xtask check base gpu engine search sql --sim sql,txn,vector_build --fuzz gpu_column`. The last line is `CHECK PASSED`. Then leave `TEST_SEEDS=5000 TEST_SEED_START=100000 cargo test -p sql --release --test prop_gpu_plans` running on your own computer. No failure.
 - **The mock on your Mac:** build it with `cargo rustc -p gpu --release --features mock --crate-type cdylib --target-dir target/gpu-mock`. Put `gpu = true` below `[experimental]` and `library = "<absolute path>/target/gpu-mock/release/libgpu.dylib"` below `[gpu]` in the server's `config.toml`, start it and connect with `psql`. `SELECT state, module FROM sys.gpu;` says `ready` and `mock` after a few seconds. Then `CREATE TABLE big (id int PRIMARY KEY, n int); INSERT INTO big SELECT g, g % 97 FROM generate_series(1, 2000000) g;`. After `SET gpu.mode = 'force';` the plan of `EXPLAIN ANALYZE SELECT n, count(*), sum(id) FROM big GROUP BY n ORDER BY n;` names a `GPU` step. After `SET gpu.mode = 'off';` it names none, and the query gives the same 97 rows both times.
 - **Take the card away in the middle:** start the same server with `GPU_TEST_FAULTS=lost=50` in front, and run that query in force until the state changes. Every answer is right. `sys.gpu` changes to `lost`, `steps_rerun` is at least 1, and later queries do not wait.
-- **The real card:** on the rented machine build the module as `docs/gpu.md` says and set `gpu.library`. Make the trade data with `\trade 10` in the example shell of M11 and serve that folder. Run a total over `order_line` with `\timing on` in `auto` and in `off`. Both answers are equal. Look at the plan: the first names GPU steps. Write the two times down for yourself. They are no result; M22 measures.
 - **Small queries stay home:** in `auto`, `EXPLAIN SELECT * FROM orders WHERE id = 7;` and a total over the table `nation` show no GPU step.
-- **Fill the card:** in a second window start any program that takes nearly all of the card's memory, for example a second server that runs a large join in force. The first server's queries stay right, and `last_rerun_reason` says that memory ran out.
-- **Unload the driver:** stop the server, then `sudo systemctl stop nvidia-persistenced; sudo rmmod nvidia_uvm`, and start the server again. It starts at once, logs one line that no device was found, and answers everything. Load the driver again.
-- **Break it on purpose:** on a scratch branch let the rule in step 7 of M21-S4 ignore the row before (`crates/gpu/src/mock/decode.rs` and `crates/gpu/cuda/decode.cu`), and run `cargo xtask check gpu sql`. `prop_visible` must fail. Put it back, let `blockscan.rs` call every block Stored, and run `cargo xtask check engine`: `prop_blockscan` must fail. If either passes, the tests are too weak: do not start M22. Throw the branch away.
+- **Break it on purpose:** on a scratch branch let the rule in step 7 of M21-S4 ignore the row before (`crates/gpu/src/mock/decode.rs` and `crates/gpu/cuda/decode.cu`), and run `cargo xtask check gpu sql`. `prop_visible` must fail. Put it back, let `blockscan.rs` call every block Stored, and run `cargo xtask check engine`: `prop_blockscan` must fail. If either passes, the tests are too weak: do not rent a card. Throw the branch away.

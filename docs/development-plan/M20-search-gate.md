@@ -10,7 +10,9 @@
 
 The spec asks for two things in this order: T4 alone, then T2, T3 and T4 together inside T1. Everything is measured from outside, through the server and the PostgreSQL protocol, because that is the program a customer runs. At Gate 2 the reads were measured inside the engine, so the numbers here carry more work and will be higher.
 
-The combined run needs about a day to load and 300 GB of free space. All results must come from one commit, so merge nothing into `main` between the first and the last run.
+The combined run needs 300 GB of free space, and its load is the longest step. All results must come from one commit, so merge nothing into `main` between the first and the last run.
+
+**One window.** Only M20-S4 needs a server. The runs are estimated at 41 hours, between 25 and 65, in window 4 (contracts A12). It opens with the settings sweep of M18-S9 on the server. If the sweep picks other defaults than the ones in the commit, the script stops before the gate and you decide.
 
 ## Slice map
 
@@ -19,8 +21,9 @@ The combined run needs about a day to load and 300 GB of free space. All results
 | M20-S1 | Scaffold: gate 4 runs | Build | 1 | none |
 | M20-S2 | T4 run | Build | 2 | M20-S1 |
 | M20-S3 | Combined run | Build | 2 | M20-S1 |
-| M20-S4 | Run Gate 4 and decide | Gate | 3 | M20-S2, M20-S3 |
-| M20-S5 | Write the results and correct the later prompts | Build | 4 | M20-S4 |
+| M20-S6 | Script of window 4 | Build | 3 | M20-S2, M20-S3 |
+| M20-S4 | Run Gate 4 and decide | Gate | 4 | M20-S6 |
+| M20-S5 | Write the results and correct the later prompts | Build | 5 | M20-S4 |
 
 ## M20-S1 Scaffold: gate 4 runs
 
@@ -66,7 +69,7 @@ You are working in the OffshootDB repository. This is slice M20-S1 of docs/devel
 
 Answers from the owner (fill in before pasting). If one is empty, stop and ask.
 - pgvector allowed as a rival on the lab machine, with the licence you read (yes or no): ____
-- dbpedia-openai-1m is approved in lab/datasets/ and its files lie on the lab machine (yes or no): ____
+- dbpedia-openai-1m is approved in lab/datasets/ and its files lie on your own computer (yes or no): ____
 - Answered by (GitHub login) and date: ____
 
 Read first: docs/development-plan/00-contracts.md A8, B7, B10, B16, B22 and C6; DATABASE_SPEC.md 2, 6.7, 9 and 11; crates/bench/src/gate3/server.rs, client.rs and report.rs; crates/bench/src/gate2/rows.rs, branches.rs, ours.rs and report.rs; crates/bench/src/vector/ (truth.rs, recall.rs and sweep.rs of M18-S9); crates/bench/src/source.rs and manifest.rs; lab/datasets/dbpedia-openai-1m.toml; docs/decisions/ for M18.
@@ -91,7 +94,7 @@ Build:
    - "then T2, T3 and T4 together inside T1", from gate4-combined, in every run, all from one window of one server process (c_server_starts = 1): c_stored >= 100,000,000,000 bytes; p99 of c_read below 1,000,000 nanos; c_live and c_written >= 10,000; c_wrong = 0; c_recall >= 0.95 and the p99 of c_search below 20,000,000 nanos over at least 1,000,000 vectors. Also c_table_bytes_added = 0, measured while the branches are created, before that window.
    - T1: t1_limit = 67,108,864, t1_swap = 0 and t1_out_of_memory = 0 in every record that ran our server, loading and index build included.
    A missing metric is a failed condition. blocked: gate_problems(), different commits, machines or datasets, a synthetic dataset, a load made by another commit, index not used, a missing record. pgvector's numbers are shown, never judged.
-9. runs.rs: gate4-vector (M20-S2), gate4-load and gate4-combined (M20-S3), and gate4, which holds the judge and prints the order of the others.
+9. runs.rs: gate4-vector (M20-S2), gate4-load and gate4-combined (M20-S3), and gate4, which holds the judge and prints the order of the others. Loops over runs go through progress::each_part.
 
 Tests to write:
 - it_gate4_judge.rs, hand-made records: each condition at, just inside and just outside its limit (0.95 passes, 0.9499 fails; 20,000,000 nanos fails); one bad run among three fails; two server starts fail the combined condition; each blocked reason alone blocks.
@@ -297,12 +300,92 @@ Rules for this session. Follow every one.
 13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
 ```
 
+## M20-S6 Script of window 4
+
+- **Kind:** Build
+- **Category:** Lab scripts
+- **Stage:** 3
+- **Runs after:** M20-S2, M20-S3
+
+### Files
+
+- Add: `lab/window/window-4.sh`
+- Add: `lab/window/sweep-check.sh`
+- Add: `lab/window/tests/window-4.sh`
+- Change: `lab/window/README.md`
+
+### How
+
+1. List the steps of Gate 4 for the window kit.
+2. Begin with the settings sweep, and stop before the gate when it disagrees with the defaults you agreed to in M18-S9.
+3. Run T4 alone first. If it fails, end the window: the combined run cannot pass.
+4. Collect what the owner has to see: disk traffic, memory limits, and recall counted through `psql`.
+5. Run the whole list small in the Linux VM.
+
+### Why
+
+The defaults were chosen on another kind of computer. If they turn out wrong, that has to come out in the first hours. After the one-day load it would cost the window.
+
+### Impact
+
+Gate 4 is one command and can be tried for nothing. It unblocks M20-S4. Amber tier: read the rule in `sweep-check.sh`, because it decides whether the gate starts.
+
+### Prompt
+
+```text
+You are working in the OffshootDB repository. This is slice M20-S6 of docs/development-plan/M20-search-gate.md.
+
+Read first: docs/development-plan/00-contracts.md A5, A8, A12, B16 and C6; DATABASE_SPEC.md 2, 9 and 11; docs/decisions/M18-S9.md (the agreed defaults and their table) and M20-S2.md; lab/window/ (all of it: kit.sh, server.sh, window-3.sh and regress.sh are the pattern); crates/bench/src/vector/sweep.rs and recall.rs; crates/bench/src/gate4/ (all of it); crates/base/src/settings/vector.rs; slice M20-S4 in the plan file above, whose checklist this script serves.
+
+Goal: Write the script of window 4, so that Gate 4 runs unattended from an empty server to the judge, and prove it small in the Linux VM.
+
+Files:
+  - Add lab/window/window-4.sh, lab/window/sweep-check.sh, lab/window/tests/window-4.sh
+  - Change lab/window/README.md
+
+Build:
+1. window-4.sh holds a list of steps for kit.sh and nothing else. Each real command is the run's own default: no scale, run count, rate or setting is changed.
+2. Steps, in this order: prepare, setup, check-machine, datasets, build and facts as in window 1; vector-sweep over the whole dataset; sweep-check; vector-recall; regress.sh against the commit of Gate 3 from --with, for engine_get, engine_commit and sql_point; gate4-vector; t4-check; gate4-load; gate4-combined; by-hand; judge and report. Free space is checked as `quiet.sh --need-gb 400` does.
+3. sweep-check.sh <sweep record> <commit>: apply the rule of M18-S9 to the record: the row with the lowest p99 among those with recall at 10 of at least 0.97. It agrees when that row is the pair of defaults in the commit, or when the defaults reach 0.97 too and their p99 differs from the best by no more than the spread of the runs. Otherwise it disagrees, prints both rows with recall, p99, bytes and rounds, and the window stops before gate4-vector. It changes no setting and gives no advice.
+4. After a disagreement the owner decides. When the defaults change, there is a new commit: `start --commit <new>` on the same server runs every step again but those that prepare the machine. No result of Gate 4 exists by then, so nothing is thrown away. When the owner keeps the defaults, `sign sweep` with their reason lets the window go on.
+5. t4-check: ask `bench judge gate4` for the T4 conditions of the gate4-vector records alone. If one failed, the window ends there.
+6. Evidence, each with its command: during the judged window of gate4-vector 60 seconds of `iostat -x 1` and memory.max and memory.peak of the server's scope; by-hand, on the prepared folder of gate4-vector: for five ids drawn by the seed, the ten nearest through `psql` with the index and again after SET enable_indexscan = off, and how many agree; on the folder of the combined run: a branch made by hand, one row of docs deleted there, and its search on the branch and on main.
+7. A step that ends with a finding does what window-2.sh does.
+8. rehearse: small commands with --rehearsal: the sweep and the recall with --scale 50000, gate4-vector and gate4-combined at the sizes of their own tests. sweep-check is rehearsed with one record that agrees and one that does not. The judge must answer that the result does not count.
+9. README.md: the steps, the estimated hours of each and which the rehearsal measures, and what a disagreement means.
+
+Tests to write:
+- tests/window-4.sh with the fake commands of M02-S9: the order above; a stop in each step goes on there; every real command is free of --scale, --runs and --rehearsal; a failed t4-check starts no load.
+- tests/window-4.sh: sweep-check on hand-made records: the same row, a better row inside the spread, a better row outside it, defaults below 0.97, no row that reaches 0.97; only the first two agree. After a disagreement neither a new `start` on the same commit nor a crash gets to gate4-vector, and `sign sweep` without a reason is refused.
+
+Check: `cargo xtask check bench`, then `shellcheck lab/window/*.sh lab/window/tests/*.sh`, then `lab/window/window-4.sh rehearse`
+
+Do not build: a change to a run, to a default, to the judge, to kit.sh or server.sh. If the kit lacks something, stop and report it. Do not run the gate.
+
+Done when: the rehearsal goes from start to the judge with one stop in the middle, no finished step ran twice, and a disagreeing sweep never reaches the gate by itself.
+
+Rules for this session. Follow every one.
+1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
+2. Tests are part of the slice. Write every test named above in this session, beside the code. Behaviour without a test is not done.
+3. Run the check command above yourself and finish only when it passes. Paste its last lines unchanged. List anything it skipped on this machine, such as Linux-only tests on a Mac; CI runs those at merge. If the check is "none", say so.
+4. Never make a check pass by weakening it. Do not delete, ignore or loosen a test, raise a limit, lower a threshold, shrink a dataset, replace a golden file, or change a rival's settings or a gate. If one looks wrong, stop and explain why.
+5. Every random test prints the seed that replays it. When you find a bug, first add a test that fails on that seed or input, then fix the bug.
+6. Disk, time, randomness and background work go only through crates/env. Memory that grows with data holds a budget reservation. Bytes from disk, the network or a user are untrusted: return an error, never panic. Keep unsafe inside crates/kernels, the I/O modules of crates/env, the C boundary of crates/gpu (host.rs, device.rs) and the test allocator, with a SAFETY comment on each use.
+7. Change what is written to disk only as this slice says. Any other change needs a version bump, a new golden file, an updated format document and the owner's sign-off. Never write the product name to disk or the network.
+8. If this slice names a hot path, run its micro-benchmark before and after, and report both numbers with the machine and the command. They compare two versions on one machine and nothing more. Never say that a target (T1 to T6) or a gate is met; only a gate run on the lab machine shows that.
+9. Change only the files listed above, plus docs/decisions/<this slice>.md and a tests/regress_<this slice>.rs in a crate you change. If another file must change, stop and report which one and why. Add no dependency that is not named above. Copy no code from another database; record the paper or source of an idea in the decisions file.
+10. Nothing pretends to work. An unfinished or switched-off path returns NotSupported. Never invent a measurement, a test result or the outcome of a step that belongs to the owner.
+11. Do not create reviewer or verifier agents and do not use multi-agent workflows. Use another subagent only when this slice cannot be finished without one, on the cheapest model that can do its task, and say why you needed it.
+12. Commit in small steps on this slice's own branch, with the tests of the crates you changed passing at each commit. Do not push, merge, tag, publish or deploy unless the person running you asks. If two attempts do not fix the same failure, stop and report what you saw.
+13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
+```
+
 ## M20-S4 Run Gate 4 and decide
 
 - **Kind:** Gate
 - **Category:** Gate 4
-- **Stage:** 3
-- **Runs after:** M20-S2, M20-S3
+- **Stage:** 4
+- **Runs after:** M20-S6
 
 ### Files
 
@@ -310,14 +393,16 @@ Rules for this session. Follow every one.
 - Add: `docs/decisions/M20-S4.md`
 - Add: `lab/results/gate4-vector/`
 - Add: `lab/results/gate4-combined/`
+- Add: `lab/results/vector-sweep/`
+- Add: `lab/results/regress/`
 
 ### How
 
-1. Read the limits and the choices behind them before any number exists.
-2. Run T4 alone, three full runs.
-3. Load the large database, then run everything together, three full runs.
+1. Tick every box under "Ready to rent". Read the limits and the choices behind them before any number exists.
+2. Rent the server and start `lab/window/window-4.sh`. It repeats the settings sweep, then runs T4 alone, three full runs, then loads the large database and runs everything together, three full runs.
+3. If the sweep disagrees with the defaults, decide before the gate starts.
 4. Check recall, memory and disk traffic without our own tools.
-5. Decide: go on, fix and run again, or change the design.
+5. Delete the server when the script says so. Decide: go on, fix and run again, or change the design.
 
 ### Why
 
@@ -327,23 +412,35 @@ The claim that search, branches and small memory go together is what sets this d
 
 M21 may start, or the work stops here with a written reason. Red tier: this decision is the basis for every public claim about vector search.
 
+### Ready to rent
+
+- [ ] All slices of M18, M19 and M20 up to M20-S6 are merged, CI is green, and you did both milestone checks and M19-S8.
+- [ ] **Long runs green** (contracts A9): `lab/long-run/run.sh --proof <commit>` accepts the last seven long runs, the last of them on the commit you will run, and the nightly workflow, started by hand, is green on it. They repeat the crash suites that Gate 4 does not.
+- [ ] `lab/window/window-4.sh rehearse` passed on that commit. Stop it once and start it again: no finished step runs twice.
+- [ ] The workflow `lab-setup` is green on that commit.
+- [ ] The planted faults were caught: the first four items of the milestone check below. If one was missed, rent nothing.
+- [ ] You agreed to the defaults of `vector.probes` and `vector.rerank` in M18-S9 after seeing the whole table.
+- [ ] You compared `crates/bench/src/gate4/report.rs` with spec section 2, word by word, and read the choices in `docs/decisions/M20-S1.md` to `M20-S3.md`, above all these: queries are rows of the table with their own row left out; searches come at 50 per second; everything is measured from outside, through the server; reads and searches are judged on main while the branches are read and written beside them. If you disagree with one, change it now. After the first number it is too late.
+- [ ] You read `lab/rivals/pgvector.md`. Sign it or send it back.
+- [ ] The commit is written down and frozen. `git status` is clean. You merge nothing into `main` until the window is closed.
+- [ ] Price, stock, spending limit and the way to stop paying are looked up today. Expect 41 hours, at most 65. You can be reached about 6 hours after the start, when the sweep has its answer.
+
 ### Owner checklist
 
-- [ ] Check that all slices of M18, M19 and M20 are merged, that you did both milestone checks and M19-S8, and that the nightly run was green for seven days, because it repeats the crash suites that Gate 4 does not. On the lab machine check out `main` and write down the commit. `git status` must be clean. Merge nothing into `main` until all runs are done.
-- [ ] Before any run, compare `crates/bench/src/gate4/report.rs` with spec section 2, word by word. Read the choices in `docs/decisions/M20-S1.md` to `M20-S3.md`, above all these: queries are rows of the table with their own row left out; searches come at 50 per second; everything is measured from outside, through the server; reads and searches are judged on main while the branches are read and written beside them. If you disagree with one, change it now. After the first number it is too late.
-- [ ] Read `lab/rivals/pgvector.md`. Sign it or send it back.
-- [ ] `cargo run -p bench -- dataset verify dbpedia-openai-1m` and `lab/machine/quiet.sh --wait 600 --fio --need-gb 400`. Both must pass. Use `tmux` for everything below.
-- [ ] `cargo xtask lab gate4-vector`. While it searches, look from a second terminal: `iostat -x 1` must show well over 100 MB per second read from the lab drive. No reads would mean that a cache answers. `cat` the `memory.max` and `memory.peak` of the server's scope (`systemctl --user list-units --type=scope`): 67108864 at most.
-- [ ] If T4 fails here, stop. The combined run cannot pass, and the reason is easier to find in this run.
-- [ ] `cargo xtask lab gate4-load`. About a day. It can be started again after a stop.
-- [ ] `cargo xtask lab gate4-combined`. If it stops with a finding, keep its folder and stop here. Do not start it again.
-- [ ] Check recall yourself: start a server on the prepared folder of `gate4-vector`, connect with `psql`, and take five ids. For each run `SELECT id FROM docs ORDER BY embedding <=> (SELECT embedding FROM docs WHERE id = <n>) LIMIT 11;`, then the same after `SET enable_indexscan = off;`, which gives the exact answer slowly. Count how many of the ten agree. Good result: nearly all.
+- [ ] Rent the server as in M02-S1, and read the name of the empty drive twice. Then `lab/window/window-4.sh start --host <host> --commit <commit> --with <commit of Gate 3> --lab-drive <drive> --hours 65`, and `lab/window/window-4.sh watch`.
+- [ ] After the first hour read `lab/window/state/4/evidence/machine.md`. A drive p99 above 400 microseconds: delete the server and rent another kind.
+- [ ] **The sweep.** If it agrees with the defaults, the script goes on by itself. If it does not, it stops and shows you both rows. Talk the table through before you decide: merge new defaults and start again on the new commit, on the same server, or keep them with `lab/window/window-4.sh sign sweep` and your reason. Never change a default after a number of Gate 4 exists.
+- [ ] While `gate4-vector` searches, look once yourself: `ssh <host> iostat -x 1` must show well over 100 MB per second read from the lab drive. No reads would mean that a cache answers. The script keeps a sample, and `memory.max` and `memory.peak` of the server's scope: 67108864 at most.
+- [ ] If T4 fails, the script ends the window. The combined run cannot pass, and the reason is easier to find in this run.
+- [ ] If `gate4-combined` stops with a finding, stop here. The script keeps the folder. Do not start the run again, and do not delete the server before the evidence is with you.
+- [ ] Read the recall that was counted without our tools, in `by-hand.md`: for five ids the ten nearest with the index and by the exact way. Good result: nearly all agree. Then the branch: the deleted row is gone there and still first on main.
 - [ ] Look at the meaning, not only at the numbers: the dataset's text is on its Hugging Face page. For two of the ids read the titles of the ten neighbours. They should be about the same subject.
-- [ ] Look at one branch by hand in the folder of the combined run: `branch_create('look', 'main')`, delete a row of `docs` there, search with its vector on the branch and on main. It is gone on the branch and first on main.
-- [ ] `cargo run -p bench -- report <files>`. Read "Where we lose" first, then the notes about queries from outside the data and about changed data. Then `cargo run -p bench -- judge gate4 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
-- [ ] Distrust what is too good: a search p99 below ten times the drive's own p99, or recall of exactly 1.0, is more often a mistake than a success.
-- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M18 or an earlier milestone, then repeat every run on the new commit. **Change:** a target cannot be reached with this design. Write what you would give up, and change the spec with its own date before anything is built. More clusters per search raise recall and time together, so changing that default after seeing a failure is a fix that needs all runs again.
-- [ ] Copy the result files, unchanged, into this slice's branch.
+- [ ] Read `lab/results/regress/<commit>.md`: is the engine or a point query slower than at Gate 3, on this same server? It is not judged. A slowdown you cannot explain is a reason to look before you decide.
+- [ ] `cargo run -p bench -- report <files>`, on your own computer. Read "Where we lose" first, then the notes about queries from outside the data and about changed data. Then `cargo run -p bench -- judge gate4 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
+- [ ] Distrust what is too good: a search p99 below ten times the drive's own p99, or recall of exactly 1.0, is more often a mistake than a success. Look into it while you still have the server.
+- [ ] When the script prints `SAFE TO DELETE` and nothing above needs the machine any more, delete the server, check on the provider's page that billing has ended, and run `lab/window/window-4.sh close`.
+- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M18 or an earlier milestone, then repeat every run on the new commit, in a new window. **Change:** a target cannot be reached with this design. Write what you would give up, and change the spec with its own date before anything is built. More clusters per search raise recall and time together, so changing that default after seeing a failure is a fix that needs all runs again.
+- [ ] Add the result files, which the script copied to `lab/results/`, to this slice's branch, unchanged.
 
 ### Prompt
 
@@ -359,6 +456,10 @@ Results from the owner (fill in before pasting):
 - Result files of gate4-vector: ____
 - Result files of gate4-combined: ____
 - Runs that were stopped, repeated or thrown away, and why: ____
+- Long runs green on this commit, as contracts A9 defines it (yes or no): ____
+- Sweep: agreed with the defaults (yes or no), and what you decided if not, with your reason: ____
+- Slower than at Gate 3 in lab/results/regress/, and the reason (or no): ____
+- Every step of window 4 finished, `SAFE TO DELETE` printed, server deleted, hours paid: ____
 - Disk traffic seen during searches, and memory.peak seen in the scope: ____
 - Recall checked with psql: ids used, and how many of ten agreed for each: ____
 - Neighbours read by a person, two examples: ____
@@ -375,7 +476,7 @@ If a blank is empty, stop and ask for it. Never fill one in, never start a run, 
 Files:
   - Change lab/rivals/pgvector.md
   - Add docs/decisions/M20-S4.md
-  - Add lab/results/gate4-vector/, lab/results/gate4-combined/
+  - Add lab/results/gate4-vector/, lab/results/gate4-combined/, lab/results/vector-sweep/, lab/results/regress/
 
 Write:
 1. Check that each named file is in its folder and that git shows it as added and not changed afterwards. Run `cargo run -p bench -- judge gate4 <files>`. If its exit code differs from the blank, or a file is missing, or files come from different commits, stop and report it.
@@ -383,7 +484,7 @@ Write:
 3. docs/decisions/M20-S4.md, in the format of contracts A10. First paragraph: whether Gate 4 passed, how many conditions passed and failed, and the decision. If the judge lists blocked reasons, say there that the result does not count, and why.
 4. A table with one row per condition of the judge: run, target, the spec's own words, measured in each run, limit, passed or failed. Quote the targets exactly: T1 "Everything below runs in 64 MB"; T2 "p99 point read under 1 ms"; T3 "10,000 live branches"; T4 "Vector search over 1 million vectors, 95% recall@10, p99 under 20 ms". Say that T2, T3 and T4 of the combined run come from one window of one server process.
 5. A section "How it was measured", five sentences at most: through the server from outside, the three rates, where the queries come from, what was judged on main, and what was only reported.
-6. A section "Not judged": recall for queries from outside the data and after 30% changes, filtered search, reads and searches on branches, pgvector in both memory sizes. Losses first.
+6. A section "Not judged": recall for queries from outside the data and after 30% changes, filtered search, reads and searches on branches, pgvector in both memory sizes, the sweep against the defaults, the table of lab/results/regress/. Losses first.
 7. A section "Runs": every run with its file, start time, number of runs, and every one that was stopped, repeated or thrown away with the owner's reason. A thrown-away run without a reason is a question to the owner.
 8. A section "Decision": the owner's words, unchanged. With anything but a go add "Next": no slice of M21 may start, which slices have to be written, and that every run is repeated on the new commit, not only the failed one.
 9. A failed condition is called failed. Do not write "close", "nearly" or "in practice". Do not quote text of the dataset: name ids and subjects only.
@@ -414,7 +515,7 @@ Rules for this session. Follow every one.
 
 - **Kind:** Build
 - **Category:** Results and corrections
-- **Stage:** 4
+- **Stage:** 5
 - **Runs after:** M20-S4
 
 ### Files
@@ -438,7 +539,7 @@ Rules for this session. Follow every one.
 1. Write the results in plain words, the failures and losses as clearly as the wins.
 2. Compare what phase 4 built with the names and numbers in the later prompts, and correct the ones that are wrong.
 3. After a go, turn vectors and full-text search on by default, and show that a database without them pays nothing.
-4. Write down what the rented machine with an NVIDIA card must have, so that you can look for one.
+4. Write down what a rented machine with an NVIDIA card must have, so that you can look for one when M21-S11 and M22-S3 come.
 
 ### Why
 
@@ -470,7 +571,7 @@ Build:
 4. Run `python3 docs/development-plan/tools/check_plan.py` after the edits. It must report no error that was not there before.
 5. DATABASE_SPEC.md: change the "Current milestone" line to "5 (GPU module)". Nothing else, unless the owner's decision settles a row of section 13.
 6. experimental.rs: the defaults of vectors and full_text become true, and its unit test names exactly the eleven switches that are now on. Spec rule 4.1 says "Unused features cost nothing". The memory plan of M06-S2 gives VectorCentres a floor of 6 MB once vectors are on, so show that a database without a vector index can still use that memory as cache: run `cargo xtask bench engine_get`, `sql_point` and `engine_commit` with --save before, make the change, run them again, and compare the budget lines in the sys views. If a number is worse beyond its noise, stop and report it.
-7. docs/gpu-machine.md, for the owner's choice in M21-S2. Two parts. "What we need and why": a dedicated x86_64 server, not a shared card; one NVIDIA card whose memory holds the largest test of M22 with room for hash tables, and the lowest generation that docs/gpu.md will support (M21-S1 fixes it, so leave it open); the card on a full 16-lane slot, because transfer time is part of the gate; a processor with AVX2 and at least 8 cores, or the comparison with our own CPU path would flatter the card; RAM for the test data twice, once for each server that is compared; a local NVMe drive; Linux with a driver that the chosen CUDA toolkit supports, and the right to install it; billing by the hour with a spending limit. "What to write down before renting": card model and memory, driver, slot, processor, RAM, drive, price per hour, how to stop paying, whether the disk is kept. Name no price and no provider's offer from memory; the owner looks them up. Say that M21-S1, M21-S8, M21-S10 and all mock tests do not need the machine, and that M21-S3 to M21-S7 and M21-S9 need it for the last part of their check.
+7. docs/gpu-machine.md, for the owner's rentals in M21-S11 and M22-S3. Two parts. "What we need and why": a dedicated x86_64 server, not a shared card; one NVIDIA card whose memory holds the largest test of M22 with room for hash tables, and the lowest generation that docs/gpu.md will support (M21-S1 fixes it, so leave it open); the card on a full 16-lane slot, because transfer time is part of the gate; a processor with AVX2 and at least 8 cores, or the comparison with our own CPU path would flatter the card; RAM for the test data twice, once for each server that is compared; a local NVMe drive; Linux with a driver that the chosen CUDA toolkit supports, and the right to install it; billing by the hour with a spending limit. "What to write down before renting": card model and memory, driver, slot, processor, RAM, drive, price per hour, how to stop paying, whether the disk is kept. Name no price and no provider's offer from memory; the owner looks them up. Say that this list is for Gate 5 (M22-S3), that M21-S11 needs only some x86_64 machine with one whole card of that generation for a day, and that no other slice needs a card.
 8. docs/public-release-checklist.md: add open boxes that phase 4 brings: licences of stop word lists and stemmers in the notices, and a page for users of pgvector that says what is the same and what differs. Tick nothing.
 
 Tests to write:
@@ -501,12 +602,12 @@ Rules for this session. Follow every one.
 
 ## Milestone check
 
-After every slice has merged, the owner does these by hand.
+The owner does these by hand. The first four belong to "Ready to rent" of M20-S4: do them before a server is rented, on your own computer and in the Linux VM, with result files and folders of the rehearsal. Do the rest after every slice has merged.
 
 - **Judge an altered result:** copy one file of `lab/results/gate4-vector/`, set one of the three values of `v_recall` in `runs` to 0.9499, and run `cargo run -p bench -- judge gate4` with the copy in place of the original. Expect exit code 3 and T4 named as failed, although the median is still good. Delete the copy.
 - **Take numbers from two processes:** in a copy of a `gate4-combined` file set `c_server_starts` to 2. Expect the combined condition to fail.
 - **Fake data is refused:** in a copy add the note `synthetic: no recall`. Expect the answer that the result does not count.
-- **Make search sloppy on purpose:** start the server on the prepared folder, and in `psql` `SET vector.probes = 1;`. Repeat two of the recall checks of M20-S4. The ten neighbours must agree clearly less often. If they still agree fully, the check compares the index with itself: stop.
+- **Make search sloppy on purpose:** start the server on a folder with 50,000 real embeddings and an index, and in `psql` `SET vector.probes = 1;`. For two ids compare the ten nearest with the index and after `SET enable_indexscan = off;`. The ten neighbours must agree clearly less often. If they still agree fully, the check compares the index with itself: stop.
 - **Search without a floor under it:** start `offshootdb serve` in 64 MB with `lab/machine/run-in-64m.sh`, create a table of vectors by hand, delete every row, and search. Expect zero rows and no error.
 - **Defaults:** make a new database with default settings, create a vector index and a text index in it, then set `experimental.vectors = false` and start it again. Expect a refusal that names the switch.
 - **Read the results aloud:** the first paragraph of `docs/milestone-4-results.md` must say what passed and what failed without a softening word. Follow three numbers from it back to the files.

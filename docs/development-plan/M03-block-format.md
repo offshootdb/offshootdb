@@ -779,7 +779,7 @@ Each test runs every table from versions() against the reference copy.
 
 Check: `cargo xtask check kernels format --fuzz decode_ints`, then the same with KERNELS=scalar in front. On a machine that is not x86_64 also run `cargo check -p kernels --target x86_64-unknown-linux-gnu` (add the target with rustup) and say that the AVX2 tests only run in CI.
 
-Hot path: `cargo xtask bench kernel_unpack`, kernel_delta, kernel_filter and kernel_keycmp, before and after.
+Hot path: `cargo xtask bench kernel_unpack`, kernel_delta, kernel_filter and kernel_keycmp, before and after. The AVX2 versions need x86_64, and no server is rented for that. Ask the person running you to push the branch with a temporary workflow file that runs the four benchmarks, scalar and AVX2, in one job on ubuntu-24.04, three times. Take the file out again before the last commit. A shared machine is good enough to compare two versions in one job, and for nothing else.
 
 Do not build: vector distances (M18), changes to mod.rs or to any encoding, a different bit layout.
 
@@ -1076,4 +1076,4 @@ After every slice has merged, the owner does these by hand.
 - Break the code. On a scratch branch add 1 to the reference in `crates/format/src/encoding/packed.rs`, only in `read_packed`. `cargo xtask check format` must fail in `prop_ints.rs` and in `golden_block.rs`. Throw the branch away.
 - Try to replace history. Run `cargo xtask golden format --write v1` after changing one golden file. It must refuse. Restore the file with `git checkout`.
 - Fuzz for an hour: `cargo xtask fuzz block_open --secs 3600`. It must end without a crash. Keep any input it finds and open an issue with it.
-- Run `cargo xtask bench block_point_read` and `cargo xtask bench block_decode` and note the numbers. The spec's rule is "One row can be read from an in-memory hot block in under 20 microseconds". Gate 1 judges it on the lab machine. If your laptop is far above it, talk about it before M04 starts.
+- Run `cargo xtask bench block_point_read` and `cargo xtask bench block_decode` and note the numbers. The spec's rule is "One row can be read from an in-memory hot block in under 20 microseconds". Gate 1 judges it on the server of window 1 (contracts A12). If your laptop is far above it, talk about it before M04 starts, and long before anything is rented.

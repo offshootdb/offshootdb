@@ -8,7 +8,7 @@
 **Reserved ids:** none<br>
 **Goes live when:** the owner records a go at Gate 2 in M09-S6 and M09-S7 is merged. Until then nothing in M10 starts, and the repository stays private.
 
-The gate runs take days of machine time, not hours. Plan the lab machine for at least a week, and merge nothing into `main` between the first and the last run: all results must come from one commit.
+**One window.** Only M09-S6 needs a server. Everything else is built and tried small on your own computer and in the Linux VM. The runs are estimated at 52 hours, between 35 and 95, in window 2 (contracts A12). Merge nothing into `main` between the first and the last run: all results must come from one commit and one machine. The server's power must be cut from outside, so it needs a real power off, not only a restart.
 
 ## Slice map
 
@@ -20,8 +20,9 @@ The gate runs take days of machine time, not hours. Plan the lab machine for at 
 | M09-S4 | T5: size against RocksDB with zstd | Build | 2 | M09-S1 |
 | M09-S5 | T6: long crash campaign | Build | 2 | M09-S1 |
 | M09-S8 | T6: lost writes on a real disk, and the power cut loop | Build | 3 | M09-S5 |
-| M09-S6 | Run Gate 2 and cut the power | Gate | 4 | M09-S2, M09-S3, M09-S4, M09-S5, M09-S8 |
-| M09-S7 | Write the results and correct the later prompts | Build | 5 | M09-S6 |
+| M09-S9 | Script of window 2 | Build | 4 | M09-S2, M09-S3, M09-S4, M09-S5, M09-S8 |
+| M09-S6 | Run Gate 2 and cut the power | Gate | 5 | M09-S9 |
+| M09-S7 | Write the results and correct the later prompts | Build | 6 | M09-S6 |
 
 ## M09-S1 Scaffold: gate 2 runs
 
@@ -37,7 +38,6 @@ The gate runs take days of machine time, not hours. Plan the lab machine for at 
 - Change: `crates/bench/src/lib.rs`
 - Change: `crates/bench/src/runs.rs`
 - Change: `crates/bench/src/record.rs`
-- Change: `crates/bench/src/latency.rs`
 - Change: `crates/bench/src/measure.rs`
 - Change: `crates/bench/src/gate1/mod.rs`
 - Change: `crates/bench/src/rivals/mod.rs`
@@ -86,11 +86,11 @@ Read first: docs/development-plan/00-contracts.md A3, A5, A8, B2, B5 to B8, B22,
 Goal: Build the frame of the gate 2 runs: a program limited to 64 MB, rows that can be checked, and the judge. Measurements stay stubs.
 
 Files:
-  - Change Cargo.lock, crates/bench/Cargo.toml, crates/bench/src/lib.rs, crates/bench/src/runs.rs, crates/bench/src/record.rs, crates/bench/src/latency.rs, crates/bench/src/measure.rs, crates/bench/src/gate1/mod.rs, crates/bench/src/rivals/mod.rs
+  - Change Cargo.lock, crates/bench/Cargo.toml, crates/bench/src/lib.rs, crates/bench/src/runs.rs, crates/bench/src/record.rs, crates/bench/src/measure.rs, crates/bench/src/gate1/mod.rs, crates/bench/src/rivals/mod.rs
   - Add crates/bench/src/bin/under_test.rs, crates/bench/src/gate2/mod.rs, crates/bench/src/gate2/job.rs, crates/bench/src/gate2/ours.rs, crates/bench/src/gate2/rows.rs, crates/bench/src/gate2/load.rs, crates/bench/src/gate2/pointread.rs, crates/bench/src/gate2/branches.rs, crates/bench/src/gate2/size.rs, crates/bench/src/gate2/spool.rs, crates/bench/src/gate2/workload.rs, crates/bench/src/gate2/durability.rs, crates/bench/src/gate2/replay.rs, crates/bench/src/gate2/report.rs, crates/bench/tests/it_gate2_job.rs, crates/bench/tests/it_gate2_judge.rs, crates/engine/tests/it_features_together.rs
 
 Build:
-1. Small additions, nothing else in those files: bench depends on engine and env, default-run = "bench". Better::of: "errors" lower is better, "count" higher. Histogram::buckets() and from_buckets(). Load gains its histogram. gate1's Gathered and its list of datasets become pub(crate). Rival gains attach(&mut self, schema: &TableSchema) -> Result<()>, which opens a folder that an earlier process settled; default NotSupported("rival attach").
+1. Small additions, nothing else in those files: bench depends on engine and env, default-run = "bench". Better::of: "errors" lower is better, "count" higher. Load gains its histogram. gate1's Gathered and its list of datasets become pub(crate). Rival gains attach(&mut self, schema: &TableSchema) -> Result<()>, which opens a folder that an earlier process settled; default NotSupported("rival attach").
 2. job.rs, complete. Job { kind, system, dir, seed, run, rows, seconds, warm_up, rate, workers, settings: Vec<(String, String)>, input, out } as JSON. JobResult { values, latencies (as buckets), settings, notes, cgroup }. run_job(job, limit_mb: Option<u64>) -> Result<Outcome>, Outcome { Done(JobResult), OutOfMemory { peak } }. It runs `sudo -n /usr/local/lib/lab/drop-caches.sh`, then `lab/machine/run-in-64m.sh --mb N -- <under_test> job <file>`. Exit 137 is OutOfMemory: a result, not an error. Any other failure is an error with the last lines of stderr. Without a limit (tests, macOS) start it directly and note "no memory limit". Every job gives t1_limit, t1_swap and t1_out_of_memory.
 3. The parent builds the program once per run: `cargo build --release -p bench --bin under_test --target-dir target/under-test`, without the feature `rivals`, since linked rivals cost memory. Rival jobs use a second build with it in target/under-test-rivals.
 4. under_test.rs, complete: subcommands job, write, check and replay (arguments through clap), each calling one function of the module that owns it. It first compares memory.max and memory.swap.max with the job's limit and refuses to run on a difference. It notes memory.current before the engine opens as harness_bytes. The program itself keeps under 2 MB in memory.
@@ -103,7 +103,7 @@ Build:
    - T5 "Smaller on disk than RocksDB with zstd": per dataset, largest run of ours < smallest run of RocksDB. Embeddings are shown and not judged.
    - T6 "No acknowledged commit is ever lost": t6_lost = 0 and t6_broken = 0 in the records of gate2-durability, gate2-replay and gate2-power, with at least 50,000 seeds per suite, 500 kills and 1,000 replay cases in each run, and 50 power cuts in total.
    A missing metric is a failed condition. blocked: gate_problems(), different commits, different machines (only gate2-power may come from another one, which is then named), a load made by another commit, a missing record, a dataset of gate 1 missing.
-8. runs.rs: gate2-load, gate2-points, gate2-branches, gate2-size, gate2-durability, gate2-replay, gate2-power, and gate2, which holds the judge; its run only prints the order of the others and returns InvalidArgument.
+8. runs.rs: gate2-load, gate2-points, gate2-branches, gate2-size, gate2-durability, gate2-replay, gate2-power, and gate2, which holds the judge; its run only prints the order of the others and returns InvalidArgument. Every loop over runs goes through progress::each_part.
 
 Tests to write:
 - it_gate2_judge.rs, with hand-made records: each condition at its limit, just inside and just outside; one bad run among three fails T2; each blocked reason alone blocks; embeddings never fail T5.
@@ -183,9 +183,9 @@ Build:
 2. Ours, in a job limited to 64 MB, since T1 covers loading too. Phase 1: rows::load_range in pieces of 1,000,000 rows. Phase 2: the first rows / 50 values of nth(x) get version 1, by ordinary commits of 100 rows through commit_async with at most 64 waiting. Every commit of both phases also writes the next index into a one-row table (id 1,001), so progress and data are one commit. A restart reads that row and goes on. A freshly sorted load has one level and would flatter us, so afterwards wait for idle and fail when fewer than three levels hold segments. Do not run a full compaction.
 3. Rivals: the same final rows in key order, loaded and settled without the memory limit. That is their best case; say so in the report.
 4. loaded.json per system: rows, seed, commit, folder bytes, seconds, levels. gate2-points refuses a folder without it or with another seed or row count, and puts the commit into its record. gate2-load skips a system whose loaded.json fits.
-5. pointread.rs, run gate2-points. Each run is a new process on dropped caches with an empty engine cache. Check ours::direct_io. Wait for idle. Requests come from measure::open_loop. The spec names no rate; the judged one is 1,000 reads per second with 4 workers, 30 seconds of warm-up, then 300 seconds.
+5. pointread.rs, run gate2-points. Each run is one part (contracts A8) and a new process on dropped caches with an empty engine cache. Check ours::direct_io. Wait for idle. Requests come from measure::open_loop. The spec names no rate; the judged one is 1,000 reads per second with 4 workers, 30 seconds of warm-up, then 300 seconds.
 6. Window A, quiet: t2_read. Keys are key(i) with i uniform over all rows; every column is read. Inside the timed part check the row with rows::check and compare the version: 1 when place(i) is below the number of updates done, else 0. An answer that is wrong, stale or missing counts in t2_wrong and prints i. Checking costs a few microseconds and counts against us.
-7. Window B, compaction: one more thread continues the updates of phase 2, 2,000 rows per second in commits of 10. It publishes "started" and "done" counters. A read takes done before and started after itself: a row placed below the first must be new, above the second must be old, between them either is right. Metric t2_read_compacting. Once per second read EngineStats: a second counts when compaction wrote bytes in it. Report the share as t2_compacting_share. Below 0.5 the window proves nothing: fail the run and say so. The updates stay in the folder and the next run goes on from them. Refuse to start when they would pass 90% of the rows.
+7. Window B, compaction: one more thread continues the updates of phase 2, 2,000 rows per second in commits of 10, each also moving the progress row of step 2, so a run that was cut off starts again from a known state. It publishes "started" and "done" counters. A read takes done before and started after itself: a row placed below the first must be new, above the second must be old, between them either is right. Metric t2_read_compacting. Once per second read EngineStats: a second counts when compaction wrote bytes in it. Report the share as t2_compacting_share. Below 0.5 the window proves nothing: fail the run and say so. The updates stay in the folder and the next run goes on from them. Refuse to start when they would pass 90% of the rows.
 8. Reported, never judged: missing keys (t2_read_missing); 2,000, 4,000, 8,000 and 16,000 reads per second with 32 workers for 30 seconds each, until saturated; the share of reads that needed at most two rounds (EngineStats, read_rounds); cache hits; harness_bytes; memory.peak. t2_stored is the size of our folder.
 9. Rivals under the same limit: window A and the missing keys, through attach() and reader(). In the first run try cache_bytes of 8, 16 and 32 MB for each and keep the one with the lowest p99 that was not killed; later runs use it. If all were killed, the result is "out of memory". Window B is not run for them, because Rival has no writes; the report says so.
 10. rocksdb.rs and sqlite.rs: write attach(), and a separate `pub const LOW_MEMORY: &[&str]`. PROFILES and everything it does stay as they are, since the owner signed them. RocksDB: 4 and 16 KB blocks, index and filter partitioned and in the block cache with the top level pinned, whole-key filter of 10 bits, direct reads, a limit on open files. SQLite: 4 KB pages, cache_size from cache_bytes, no mmap.
@@ -262,7 +262,7 @@ Files:
   - Add crates/bench/tests/it_gate2_branches.rs
 
 Build:
-1. Base: a new folder per run, 12,000,000 rows of rows::Points in main through load_range, in pieces of 1,000,000 (--scale sets the rows). Settle, close. The small base for step 4 has a tenth of the rows.
+1. Each run is one part (contracts A8); a run that was cut off starts again from an empty folder. Base: a new folder per run, 12,000,000 rows of rows::Points in main through load_range, in pieces of 1,000,000 (--scale sets the rows). Settle, close. The small base for step 4 has a tenth of the rows.
 2. Shape, for b from 1 to 10,000. Wide: 1 to 6,000, parent main. Deep: 40 chains of 100, where the first of a chain has parent main and every other one has parent b - 1. The names are "b00001" and so on. Keep parent, BranchId, round and main's round at the fork in plain arrays (under 200 KB).
 3. Own writes: own(b, s) for s from 0 to 19 are 20 different row numbers from hash(seed, b, s). Slots 0 to 14 put the row with version = b + 20,000 x round; slots 15 to 19 delete it. main is b = 0 and writes the same way, with version = 1,000,000,000 + round. What b must see at row i: walk from b to its parents; the first one that has i among its own rows decides. For b itself its current round counts, for an ancestor round 0, because children fork before any later round, and for main the round it had when the branch was made, which is none for the first 10,000. If nobody has the row, version 0.
 4. Make all wide branches first, before anybody writes. The base was settled, so nothing is unflushed; be idle before and after. t3_create, in nanos, times create_branch alone. t3_table_bytes_added is the growth of the folder's seg part; t3_bytes_per_branch is the growth of the whole folder per branch. Do the same on the small base and report both, so a reader sees whether the cost depends on the table.
@@ -345,7 +345,7 @@ Files:
   - Add crates/bench/tests/it_gate2_size.rs
 
 Build:
-1. Datasets: the same list as gate 1 (five generators at --scale, default 1000, and every approved real dataset whole). One RunRecord per dataset. A finished record with the same commit, seed and scale in out_dir is skipped on a restart.
+1. Datasets: the same list as gate 1 (five generators at --scale, default 1000, and every approved real dataset whole). One RunRecord per dataset. One dataset of one run is one part (contracts A8), so a restart measures nothing twice.
 2. spool.rs. The parent, outside the memory limit, holds the rows of one dataset and orders them by the dataset's WriteClock; equal times keep key order; without a clock the order is hash(seed, row number). It writes them to one file: for each row the commit number (u32) and the values, each with a type tag and little-endian bytes. A commit holds the rows of one clock tick, or 10 rows without a clock, and at most 100. Refuse a dataset over a quarter of the machine's RAM. Loading in key order under one sequence number would flatter us, because our sequence column would vanish; say so in the first comment.
 3. The spool reader is an iterator that holds one commit at a time. It checks every length before it allocates, and a cut or changed file is Corrupt. Values round-trip bit for bit, NaN payloads included.
 4. Ours, in a job limited to 64 MB, because T1 says that everything below it runs there. Open with default settings, register the dataset's schema as table 1,000, and commit the spool through commit_async with at most 256 commits waiting. A Conflict or any other error ends the run. An OutOfMemory outcome is recorded as t1_out_of_memory = 1.
@@ -421,7 +421,7 @@ T6 has a workload and a checker that the simulator, real kills and real power cu
 ```text
 You are working in the OffshootDB repository. This is slice M09-S5 of docs/development-plan/M09-storage-gate.md.
 
-Read first: docs/development-plan/00-contracts.md A3 to A5, B4, B5, B7, B8 and C6; DATABASE_SPEC.md 2 (T6), 4 and 10; docs/storage.md, sections on failures and crash points; docs/testing.md; crates/bench/src/gate2/job.rs, ours.rs and report.rs, and crates/bench/src/bin/under_test.rs (from M09-S1, final); crates/engine/tests/it_kill.rs and crash_recovery.rs; crates/engine/src/engine.rs and lib.rs.
+Read first: docs/development-plan/00-contracts.md A3 to A5, A8, B4, B5, B7, B8 and C6; DATABASE_SPEC.md 2 (T6), 4 and 10; docs/storage.md, sections on failures and crash points; docs/testing.md; crates/bench/src/gate2/job.rs, ours.rs and report.rs, and crates/bench/src/bin/under_test.rs (from M09-S1, final); crates/engine/tests/it_kill.rs and crash_recovery.rs; crates/engine/src/engine.rs and lib.rs.
 
 Goal: Write the run `gate2-durability` and the two commands `under_test write` and `under_test check` behind it. T6 reads: "No acknowledged commit is ever lost".
 
@@ -441,7 +441,7 @@ Build:
    Append one line of JSON to --log: kind, round, acked, found, lost, broken, first detail, commit, time. Exit 0 when both are zero, 1 otherwise, 2 for wrong use. On a finding keep the folder and print its path.
 6. durability.rs, part A, kills. 500 rounds per run in one folder: start write inside the 64 MB limit, with its output read by the parent; kill it with SIGKILL after 5 to 3,000 milliseconds (seeded); run check. In one round of ten kill the checker too, while it recovers, and check again. Metrics t6_kills, t6_lost, t6_broken. An OutOfMemory outcome is t1_out_of_memory = 1.
 7. Part B, simulator. Suites are the names of all files crates/*/tests/crash_*.rs, except crash_planted. For each run `cargo xtask sim <suite> --seeds <scale> --start <S>`, with --scale default 50,000 and S = seconds since 1970 x 1,000 + 100,000,000 x run, so that no seed was used by CI or an earlier run. Run half as many suites at once as there are cores. A failing seed counts in t6_broken, its replay line goes into a note, and the other suites go on. t6_seeds is the smallest number of seeds any suite finished. A suite that ran nothing is an error.
-8. After a finding, stop part A, keep folder and acknowledgements, finish part B, and write the record with the finding. Never start again on a clean folder to get a good result.
+8. After a stop part A goes on with the next round in the same folder, and part B with the next suite: one suite of one run is one part (contracts A8). After a finding, stop part A, keep folder and acknowledgements, finish part B, and write the record with the finding. Never start again on a clean folder to get a good result.
 
 Tests to write:
 - all in crates/bench/tests/it_gate2_durability.rs (integration): 20 kill rounds with 3 writers, bulk commits every 50th n and branches every 20th (constants that a test may lower) find nothing.
@@ -494,7 +494,7 @@ Rules for this session. Follow every one.
 1. Put a recording layer of the Linux kernel under a small file system, and run the writer on it.
 2. Rebuild the disk as it could have looked at a thousand random moments, with unsynced writes missing, and check each one.
 3. Make syncs fail for real, and see the engine stop instead of lying.
-4. Write a loop that runs on a second computer, notes each acknowledged commit, cuts the power of the lab machine, waits, and checks.
+4. Write a loop that runs on a second computer, notes each acknowledged commit, cuts the power of the lab machine, waits, and checks. A machine that was shut down in order does not count as cut.
 
 ### Why
 
@@ -526,21 +526,98 @@ Build:
 5. `under_test replay <log> <image> --seed --case N` builds one case: pick a flush entry k after "start" (rising, so the base image only moves forward) and apply everything up to k to the base. The tail is what follows k before the next flush entry. Its FUA writes are all kept. Each ordinary write is kept with a chance chosen per case (0, 0.5 or 0.9), and one kept write in ten is cut at a random 512-byte sector. Put the tail in a separate list, not into the base. Print the last mark before the next flush entry as acknowledgements: flush k was enough for all it names.
 6. `replay --cases 1000`: for each case put a device-mapper snapshot over the base image, write the tail into the snapshot, mount it so that ext4 replays its journal, run `under_test check` with the acknowledgements of the case and --log <work_dir>/gate2-replay/cases.jsonl, unmount and drop the snapshot. Report a file system that cannot be mounted separately. Stop at the first lost or broken case and keep its files.
 7. `fail-sync --cases 50`: a flakey target under ext4. While the writer runs, load the table with error_writes at a random moment. The writer must end with exit 3, and no "ack" may follow its first error. Load the good table, mount again, check. Lines go to the same file with kind "fail-sync".
-8. power-loop.sh runs on another computer, also under macOS's bash 3.2: --host <ssh name>, --rounds 3, --cuts 20, --off-cmd and --on-cmd (or "manual", which asks for the plug to be pulled), --repo and --dir on the lab machine. Each round has a fresh data folder. Each cut: start `under_test write` over ssh and append its lines to a local file; after a random 10 to 90 seconds run --off-cmd while it writes; wait until ssh no longer answers, then 15 seconds more; --on-cmd; wait up to 20 minutes for ssh. An uptime longer than the time since the cut means that the power never went: the cut does not count. Send the acknowledgements to `under_test check` on the lab machine, with --log <work_dir>/gate2-power/cuts.jsonl. Stop at the first lost or broken result.
+8. power-loop.sh runs on another computer, also under macOS's bash 3.2: --host <ssh name>, --rounds 3, --cuts 20, --off-cmd and --on-cmd (or "manual", which asks for the plug to be pulled), --repo and --dir on the lab machine. Each round has a fresh data folder. Each cut: start `under_test write` over ssh and append its lines to a local file; after a random 10 to 90 seconds run --off-cmd while it writes; wait until ssh no longer answers, then 15 seconds more; --on-cmd; wait up to 20 minutes for ssh. No cut, and repeated: an uptime longer than the time since the cut, or an orderly shutdown, shown by a file that a user unit writes and syncs in its ExecStop. Three in a row stop the loop: --off-cmd is no hard power off. A new start goes on from cuts.jsonl. Send the acknowledgements to `under_test check` on the lab machine, with --log <work_dir>/gate2-power/cuts.jsonl. Stop at the first lost or broken result.
 9. durability.rs: the runs gate2-replay and gate2-power turn these lines into one RunRecord: t6_replay_cases or t6_power_cuts, t6_lost and t6_broken per round. Refuse lines from another commit. Each of the three recordings is one full run.
 10. README.md: what each part proves and what not (a drive without power loss protection may lie; a warm reset does not cut its power), the commands in order, clean-up, kernel modules.
 
 Tests to write:
 - it_gate2_replay.rs (integration, no root): a log file built by the test gives the right image for a chosen k; a tail write is lost, kept or cut as the seed says; a discard and a cut-off log are handled; a wrong magic or a count past the end is an error.
 - lines of three rounds become one record with three runs; a line of another commit is refused.
-- lab/durability/tests/run.sh with fake ssh, dmsetup and losetup: --dry-run changes nothing; a device path is refused; a cut without a real restart does not count; a finding stops the loop.
+- lab/durability/tests/run.sh with fake ssh, dmsetup and losetup: --dry-run changes nothing; a device path is refused; a cut without a restart or after an orderly shutdown does not count, three in a row stop the loop; a new start goes on with the next cut; a finding ends it.
 - it_gate2_replay.rs runs that script and shellcheck, or prints that shellcheck is missing.
 
 Check: `cargo xtask check bench`, then `shellcheck lab/durability/*.sh lab/durability/tests/run.sh`
 
-Do not build: changes to the checker's rules, or a way to go on after a finding. Do not run the root script; the owner does that in M09-S6.
+Do not build: changes to the checker's rules, or a way to go on after a finding. Do not run the root script; M09-S9 tries it.
 
 Done when: a hand-made log replays to the expected bytes, and both scripts pass their tests with fake commands.
+
+Rules for this session. Follow every one.
+1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
+2. Tests are part of the slice. Write every test named above in this session, beside the code. Behaviour without a test is not done.
+3. Run the check command above yourself and finish only when it passes. Paste its last lines unchanged. List anything it skipped on this machine, such as Linux-only tests on a Mac; CI runs those at merge. If the check is "none", say so.
+4. Never make a check pass by weakening it. Do not delete, ignore or loosen a test, raise a limit, lower a threshold, shrink a dataset, replace a golden file, or change a rival's settings or a gate. If one looks wrong, stop and explain why.
+5. Every random test prints the seed that replays it. When you find a bug, first add a test that fails on that seed or input, then fix the bug.
+6. Disk, time, randomness and background work go only through crates/env. Memory that grows with data holds a budget reservation. Bytes from disk, the network or a user are untrusted: return an error, never panic. Keep unsafe inside crates/kernels, the I/O modules of crates/env, the C boundary of crates/gpu (host.rs, device.rs) and the test allocator, with a SAFETY comment on each use.
+7. Change what is written to disk only as this slice says. Any other change needs a version bump, a new golden file, an updated format document and the owner's sign-off. Never write the product name to disk or the network.
+8. If this slice names a hot path, run its micro-benchmark before and after, and report both numbers with the machine and the command. They compare two versions on one machine and nothing more. Never say that a target (T1 to T6) or a gate is met; only a gate run on the lab machine shows that.
+9. Change only the files listed above, plus docs/decisions/<this slice>.md and a tests/regress_<this slice>.rs in a crate you change. If another file must change, stop and report which one and why. Add no dependency that is not named above. Copy no code from another database; record the paper or source of an idea in the decisions file.
+10. Nothing pretends to work. An unfinished or switched-off path returns NotSupported. Never invent a measurement, a test result or the outcome of a step that belongs to the owner.
+11. Do not create reviewer or verifier agents and do not use multi-agent workflows. Use another subagent only when this slice cannot be finished without one, on the cheapest model that can do its task, and say why you needed it.
+12. Commit in small steps on this slice's own branch, with the tests of the crates you changed passing at each commit. Do not push, merge, tag, publish or deploy unless the person running you asks. If two attempts do not fix the same failure, stop and report what you saw.
+13. End with: files changed; commands run and their results; tests added; numbers measured; decisions recorded; anything skipped, undone or unsure.
+```
+
+## M09-S9 Script of window 2
+
+- **Kind:** Build
+- **Category:** Lab scripts
+- **Stage:** 4
+- **Runs after:** M09-S2, M09-S3, M09-S4, M09-S5, M09-S8
+
+### Files
+
+- Add: `lab/window/window-2.sh`
+- Add: `lab/window/tests/window-2.sh`
+- Change: `lab/window/README.md`
+
+### How
+
+1. List the steps of Gate 2 for the window kit of M02-S9: what may fail early comes first, the longest runs last.
+2. Try the power switch in the first hour, before anything depends on it.
+3. Write down what the owner has to see with other tools than ours while the runs go on.
+4. Run the whole list small in the Linux VM, power cuts included.
+
+### Why
+
+This is the first window that takes days. A wrong path in step nine would be found on the second night, and every hour until then would be paid for.
+
+### Impact
+
+Gate 2 is one command and can be tried for nothing. It unblocks M09-S6. Amber tier: read the order of the steps and what counts as evidence.
+
+### Prompt
+
+```text
+You are working in the OffshootDB repository. This is slice M09-S9 of docs/development-plan/M09-storage-gate.md.
+
+Read first: docs/development-plan/00-contracts.md A5, A8, A12 and C6; DATABASE_SPEC.md 2 and 11; lab/window/ (all of it: kit.sh, server.sh and window-1.sh are the pattern); lab/durability/ (all of it); lab/machine/README.md; crates/bench/src/gate2/mod.rs, load.rs, pointread.rs, branches.rs, size.rs, durability.rs, replay.rs and report.rs; docs/decisions/M02-S9.md and M09-S8.md; slice M09-S6 in the plan file above, whose checklist this script serves.
+
+Goal: Write the script of window 2, so that Gate 2 runs unattended from an empty server to the judge, and prove it small in the Linux VM.
+
+Files:
+  - Add lab/window/window-2.sh, lab/window/tests/window-2.sh
+  - Change lab/window/README.md
+
+Build:
+1. window-2.sh holds a list of steps for kit.sh and nothing else. It changes no scale, run count, rate or setting of a run: each real command is the run's own default.
+2. Steps, in this order: prepare, setup, check-machine, datasets, build and facts as in window 1; power-try; gate2-branches; replay, which is `dm-log.sh record --minutes 5` and `dm-log.sh replay --cases 1000`, three times one after the other, then `fail-sync --cases 50`, then the run gate2-replay; gate2-load; gate2-points; gate2-size; gate2-durability; power; gate2-power; judge and report. Free space is checked before gate2-load as `quiet.sh --need-gb 800` does.
+3. The kernel modules for dm-log.sh are installed in setup, and their absence fails that step.
+4. power-try, a `laptop` step: one cut with OFF_CMD and ON_CMD from --set while nothing runs. It checks what power-loop.sh checks, and notes how long the server takes to come back. An orderly shutdown fails the step with the sentence that this provider's switch is not a hard power off.
+5. power, a `laptop` step under caffeinate: first copy every finished result off and compare it, then `lab/durability/power-loop.sh --rounds 3 --cuts 20`. During it the server's unit starts no other step after a boot. Stopping it on the owner's computer and giving `start` again goes on with the next cut.
+6. Evidence, each with its command, written while the run goes on: during both windows of gate2-points 60 seconds of `iostat -x 1`, `cat /proc/swaps`, and memory.max and memory.peak of the scope; after gate2-size `du -sb` of our folder and of RocksDB's; the number of files in seg before and after 100 branches are made in a small copy; the drive's model and its own queue depth 1 p99 from check-machine beside the p99 of t2_read.
+7. A step that ends with a finding: copy its log, its seed or replay line, and its folder when that is under 20 GB. A larger folder stays, and `watch` says that the server may not be deleted until the owner has looked.
+8. rehearse: small commands with --rehearsal: --scale 200000 for load and points, 20000 for branches, 10 for size, 200 for durability, record --minutes 1, replay --cases 50, fail-sync --cases 5, and 2 cuts with `limactl stop --force` as the switch. The judge must answer that the result does not count.
+9. README.md: the steps, the estimated hours of each and which are measured in the rehearsal, OFF_CMD and ON_CMD for a provider with an API and for `ipmitool ... chassis power off`, and that a restart or reset is never enough.
+
+Tests to write:
+- tests/window-2.sh with the fake commands of M02-S9: the order above; a stop in each step goes on there; every real command is free of --scale, --runs and --rehearsal; power starts only after all other results are copied; an orderly shutdown in power-try stops the window; a finding of 30 GB never gives SAFE TO DELETE.
+
+Check: `cargo xtask check bench`, then `shellcheck lab/window/*.sh lab/window/tests/*.sh`, then `lab/window/window-2.sh rehearse`
+
+Do not build: a change to a run, to the judge, to kit.sh or server.sh. If the kit lacks something, stop and report it. Do not run the gate.
+
+Done when: the rehearsal goes from start to the judge with one stop in the middle, and no finished step ran twice.
 
 Rules for this session. Follow every one.
 1. Read before you write. Open the files and sections named above first. If the spec, the contracts, a signed design document and the code disagree, stop and report the conflict. Do not pick a side.
@@ -562,8 +639,8 @@ Rules for this session. Follow every one.
 
 - **Kind:** Gate
 - **Category:** Gate 2
-- **Stage:** 4
-- **Runs after:** M09-S2, M09-S3, M09-S4, M09-S5, M09-S8
+- **Stage:** 5
+- **Runs after:** M09-S9
 
 ### Files
 
@@ -578,11 +655,11 @@ Rules for this session. Follow every one.
 
 ### How
 
-1. Read the limits and the choices behind them before any number exists.
-2. Run the load, the reads, the branches, the sizes and the crash campaign on the lab machine, three full runs each.
-3. Cut the power of the machine at least 50 times while it writes, with a second computer keeping the list of acknowledged commits.
+1. Tick every box under "Ready to rent". Read the limits and the choices behind them before any number exists.
+2. Rent the server and start `lab/window/window-2.sh`. It runs the branches, the load, the reads, the sizes and the crash campaign, three full runs each.
+3. It then cuts the power of the machine at least 50 times while it writes, with your own computer keeping the list of acknowledged commits.
 4. Check a few results without our own tools.
-5. Decide: go on, fix and run again, or change the design.
+5. Delete the server when the script says so. Decide: go on, fix and run again, or change the design.
 
 ### Why
 
@@ -592,24 +669,32 @@ SQL, servers and backups all stand on this engine. This is the last cheap moment
 
 M10 may start, or the work stops here with a written reason. Red tier: this decision says that the engine is safe to build on.
 
+### Ready to rent
+
+- [ ] All slices of M07, M08 and M09 up to M09-S9 are merged, CI is green, and you did the milestone checks of M05 to M08.
+- [ ] `lab/window/window-2.sh rehearse` passed on the commit you will run, power cuts of the VM included. Stop it once and start it again: no finished step runs twice.
+- [ ] The workflow `lab-setup` is green on that commit.
+- [ ] The planted faults were caught: the first five items of the milestone check below. If one was missed, rent nothing. A gate that cannot see a lost commit is worth nothing, however long it runs.
+- [ ] You compared the limits in `crates/bench/src/gate2/report.rs` with spec section 2, word by word, and read the choices in `docs/decisions/M09-S1.md` to `M09-S5.md` and `M09-S8.md`, above all these: T2 is judged at 1,000 reads per second and in every single run; "open at once" for branches; embeddings are shown and not judged under T5. If you disagree with one, change it now. After the first number it is too late.
+- [ ] You read `lab/rivals/low-memory.md`, above all "Where this may be unfair to the rival", and `lab/durability/README.md` and `dm-log.sh`, which runs as root. Sign the rivals or send them back.
+- [ ] The commit is written down and frozen. `git status` is clean. You merge nothing into `main` until the window is closed.
+- [ ] The provider can cut the power through its API or a management port, and turn it on again. Off and on, never `reset`: a reset leaves the drive powered, so it can still save its cache. On 24 December 2026 Vultr called its stop a "hard power off", and Latitude said that it tries an orderly shutdown first. The script finds out in the first hour.
+- [ ] Price, stock, spending limit and the way to stop paying are looked up today. Expect 52 hours, at most 95. Your own computer must stay awake and online for the last part, about 8 hours of power cuts.
+
 ### Owner checklist
 
-- [ ] Check that all slices of M07, M08 and M09 are merged and that you did the milestone checks of M05 to M08. On the lab machine check out `main` and write down the commit. `git status` must be clean. Merge nothing into `main` until all runs are done.
-- [ ] Before any run, open `crates/bench/src/gate2/report.rs` and compare its limits with spec section 2, word by word. Read the choices in `docs/decisions/M09-S1.md` to `M09-S5.md` and `M09-S8.md`, above all these: T2 is judged at 1,000 reads per second and in every single run; "open at once" for branches; embeddings are shown and not judged under T5. If you disagree with one, change it now. After the first number it is too late.
-- [ ] Read `lab/rivals/low-memory.md`, above all "Where this may be unfair to the rival". Sign it or send it back.
-- [ ] Run `lab/machine/quiet.sh --wait 600 --fio --need-gb 800`. Exit code 0. Use `tmux` for everything below, so a lost connection stops nothing.
-- [ ] `cargo xtask lab gate2-load`. It takes many hours and can be started again after a stop. A good result names at least 100 GB on disk and at least three levels.
-- [ ] `cargo xtask lab gate2-points`. While it reads, look at it from a second terminal: `iostat -x 1` must show thousands of small reads per second on the lab drive, and `cat /proc/swaps` must be empty. No reads on the drive would mean that a cache answers.
-- [ ] `cargo xtask lab gate2-branches`, then `cargo xtask lab gate2-size`, then `cargo xtask lab gate2-durability`. If one stops with a finding, keep its folder and stop here. Do not start it again.
-- [ ] Read `lab/durability/README.md` and `lab/durability/dm-log.sh`. Then run, three times one after the other, `sudo lab/durability/dm-log.sh record --minutes 5` and `sudo lab/durability/dm-log.sh replay --cases 1000`. Then `sudo lab/durability/dm-log.sh fail-sync --cases 50` and `cargo xtask lab gate2-replay`.
-- [ ] Choose how to cut the power. Rented server: its management port, for example `ipmitool -H <address> -U <user> -E chassis power off` and `chassis power on`. Use off and on, never `reset`: a reset leaves the drive powered, so it can still save its cache. Own spare PC with an NVMe drive: a plug you can switch from a distance, with "power on after power loss" set in its BIOS. A drive without power loss protection is the harder and better test. Write down which drive it was and whether it has that protection.
-- [ ] From another computer run `lab/durability/power-loop.sh --rounds 3 --cuts 20` with your host and commands. Good result: 60 cuts that count, each with 0 lost and 0 broken. If the loop stops, leave the folder as it is.
-- [ ] If a drive loses an acknowledged commit, find out whether the drive lied before you blame or excuse the engine: repeat the round on a drive with power loss protection, and run a known tool such as `diskchecker.pl` on the first drive. Write down both results.
-- [ ] `cargo xtask lab gate2-power` on the machine that was cut. A spare PC needs its own `lab/machine/this-machine.toml` and `facts.sh` first. The judge accepts another machine for this run only, and names it.
-- [ ] `cargo run -p bench -- report <files>` for all of them. Read "Where we lose" first. Then `cargo run -p bench -- judge gate2 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
-- [ ] Check by hand: `du -sb` on our data folder and on RocksDB's folder against the numbers in the result; `ls seg | wc -l` before and after creating branches in a small copy; one p99 against the drive's own p99 from M02-S1. A point read far below the drive's own number is a mistake in the measurement, not a success.
-- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M05 to M08, then repeat every run on the new commit. **Change:** a target cannot be reached with this design. Write what you would give up, and change the spec with its own date before anything is built. A lost acknowledged commit is never a "go", however rare.
-- [ ] Copy the result files, unchanged, into this slice's branch.
+- [ ] Rent the server as in M02-S1, and read the name of the empty drive twice. Then `lab/window/window-2.sh start --host <host> --commit <commit> --lab-drive <drive> --hours 95 --set OFF_CMD='<command>' --set ON_CMD='<command>'`, and `lab/window/window-2.sh watch`.
+- [ ] After the first hour read `lab/window/state/2/evidence/machine.md` and the result of `power-try`. An orderly shutdown, or a drive p99 above 400 microseconds: delete the server and rent another kind.
+- [ ] `gate2-load` takes the longest before the crash campaign. A good result names at least 100 GB on disk and at least three levels.
+- [ ] While `gate2-points` reads, look once yourself: `ssh <host> iostat -x 1` must show thousands of small reads per second on the lab drive, and `cat /proc/swaps` must be empty. No reads on the drive would mean that a cache answers. The script keeps a sample of both.
+- [ ] If a step stops with a finding, stop here. The script keeps the folder. Do not start the run again, and do not delete the server before the evidence is with you.
+- [ ] Keep your computer awake during the power cuts. Good result: 60 cuts that count, each with 0 lost and 0 broken. Write down the drive's model and whether it has power loss protection. A drive without it is the harder and better test.
+- [ ] If a drive loses an acknowledged commit, find out whether the drive lied before you blame or excuse the engine: repeat the round on a drive with power loss protection, and run a known tool such as `diskchecker.pl` on the first drive. Write down both results. The judge accepts another machine for these cuts only, and names it.
+- [ ] `cargo run -p bench -- report <files>` for all of them, on your own computer. Read "Where we lose" first. Then `cargo run -p bench -- judge gate2 <files>`. Exit code 0 means every condition passed. Exit code 3 means that one failed or that something blocks the result.
+- [ ] Check by hand in `lab/window/state/2/evidence/`: `du -sb` of our data folder and of RocksDB's against the numbers in the result; the number of segment files before and after branches were made; the p99 of point reads against the drive's own p99, measured on this server in the first hour. A point read far below the drive's own number is a mistake in the measurement, not a success.
+- [ ] When the script prints `SAFE TO DELETE` and nothing above needs the machine any more, delete the server, check on the provider's page that billing has ended, and run `lab/window/window-2.sh close`.
+- [ ] Decide. **Go:** every condition passed. **Fix and run again:** you know why one failed. Write new slices for M05 to M08, then repeat every run on the new commit, in a new window. **Change:** a target cannot be reached with this design. Write what you would give up, and change the spec with its own date before anything is built. A lost acknowledged commit is never a "go", however rare.
+- [ ] Add the result files, which the script copied to `lab/results/`, to this slice's branch, unchanged.
 
 ### Prompt
 
@@ -630,7 +715,8 @@ Results from the owner (fill in before pasting):
 - Result files of gate2-power: ____
 - Runs that were stopped, repeated or thrown away, and why: ____
 - Power cuts: how the power was cut, on which machine and drive model, power loss protection (yes, no or unknown): ____
-- Power cuts that counted, and the number of lost and broken commits: ____
+- Power cuts that counted, cuts repeated because of an orderly shutdown, and the number of lost and broken commits: ____
+- Every step of window 2 finished, `SAFE TO DELETE` printed, server deleted, hours paid: ____
 - Exit code of `bench judge gate2`: ____
 - Checks done by hand and their outcome: ____
 - Decision (go, fix and run again, or change the design): ____
@@ -683,7 +769,7 @@ Rules for this session. Follow every one.
 
 - **Kind:** Build
 - **Category:** Results and corrections
-- **Stage:** 5
+- **Stage:** 6
 - **Runs after:** M09-S6
 
 ### Files
@@ -741,7 +827,7 @@ Build:
 4. Run `python3 docs/development-plan/tools/check_plan.py` after the edits. It must report no error that was not there before.
 5. DATABASE_SPEC.md: change the "Current milestone" line to "3 (SQL)", and in section 13 only the row "Concurrent writers", if the owner's decision settles it. Nothing else.
 6. experimental.rs: the defaults of branches, encryption, safe_retries and audit become true. Only the defaults change. Spec rule 4.1 says "Unused features cost nothing", so prove it: run `cargo xtask bench engine_get` and `cargo xtask bench engine_commit` with --save before, make the change, run them again and report all numbers. If one is slower by more than its own noise, stop and report it.
-7. docs/public-repository-checklist.md, a list of open boxes for the owner, none ticked by you: search the whole history for secrets with a scanner the owner installs, and what to do when one is found (revoke first, then clean); no dataset file, private address or account name in any commit; remove the self-hosted runner labelled lab and its repository variable; workflow permissions for pull requests from forks; LICENSE.md in place and confirmed by the lawyer; third-party licence notices; a security policy with a contact that the owner chooses; no outside contribution without a signed agreement (spec 8.1); the words "source-available", never "open source"; results documents that match the public code. Do not write licence, policy or agreement text. The owner decides when the repository becomes public.
+7. docs/public-repository-checklist.md, a list of open boxes for the owner, none ticked by you: search the whole history for secrets with a scanner the owner installs, and what to do when one is found (revoke first, then clean); no dataset file, private address or account name in any commit; no self-hosted runner is registered and no rented server is left; workflow permissions for pull requests from forks; LICENSE.md in place and confirmed by the lawyer; third-party licence notices; a security policy with a contact that the owner chooses; no outside contribution without a signed agreement (spec 8.1); the words "source-available", never "open source"; results documents that match the public code. Do not write licence, policy or agreement text. The owner decides when the repository becomes public.
 
 Tests to write:
 - it_defaults.rs (integration): a new database with default settings creates a branch, a commit with an idempotency key and one with an actor. A second one, created with encryption.enabled = true and a master key, also creates a domain. create_domain in the first is InvalidArgument.
@@ -773,12 +859,12 @@ Rules for this session. Follow every one.
 
 ## Milestone check
 
-After every slice has merged, the owner does these by hand.
+The owner does these by hand. The first five belong to "Ready to rent" of M09-S6: do them before a server is rented, on your own computer and in the Linux VM, with result files of the rehearsal. Do the rest after every slice has merged.
 
-- **Judge an altered result:** copy one file of `lab/results/gate2-points/`, raise one of the three values of `t2_read` in `runs` to 1,000,001 nanoseconds, and run `cargo run -p bench -- judge gate2` with the copy in place of the original. Expect exit code 3 and T2 named as failed, although the median is still good. Delete the copy.
+- **Judge an altered result:** copy one file of `gate2-points`, set the three values of `t2_read` in `runs` to 900,000, 900,000 and 1,000,001 nanoseconds, and run `cargo run -p bench -- judge gate2` with the copy in place of the original. Expect exit code 3 and T2 named as failed, although the median is still good. Delete the copy.
 - **Leave something out:** run the judge without the files of `gate2-power`. Expect the answer that the result does not count, with the missing run named.
-- **Hide a lost commit from the checker:** on the lab machine run `under_test write /lab/work/x --seed 7 --seconds 10 > acks.txt` (the program is in `target/under-test/release/`), then add a line such as `ack 0 99999999` to `acks.txt` and run `under_test check /lab/work/x --seed 7 --acks acks.txt`. Expect exit code 1 and one lost commit. Without the added line expect exit code 0.
-- **Break durability on purpose:** on a scratch branch remove the `sync_data` call for the group in `crates/engine/src/log/writer.rs`, record once with `dm-log.sh record --minutes 1` and replay 200 cases. The replay must find a lost commit. If it does not, the test on the real disk is too weak and T6 is not shown. Throw the branch away.
+- **Hide a lost commit from the checker:** in the VM run `under_test write /lab/work/x --seed 7 --seconds 10 > acks.txt` (the program is in `target/under-test/release/`), then add a line such as `ack 0 99999999` to `acks.txt` and run `under_test check /lab/work/x --seed 7 --acks acks.txt`. Expect exit code 1 and one lost commit. Without the added line expect exit code 0.
+- **Break durability on purpose:** on a scratch branch remove the `sync_data` call for the group in `crates/engine/src/log/writer.rs`, record once in the VM with `dm-log.sh record --minutes 1` and replay 200 cases. The replay must find a lost commit. If it does not, the test on the real disk is too weak and T6 is not shown. Throw the branch away.
 - **Step outside the limit:** start `under_test job` by hand with one of the kept job files, without `run-in-64m.sh`. Expect a refusal that names the missing limit.
 - **Read the results aloud:** the first paragraph of `docs/milestone-2-results.md` must say what passed and what failed without a softening word. Follow three numbers from it back to the files.
 - **Look at the defaults:** make a new database with default settings, create a branch in it, then set `experimental.branches = false` in its `config.toml` and open it again. Expect a refusal that names the switch.

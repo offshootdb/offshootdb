@@ -82,7 +82,7 @@ docs/plans/graph-queries.md:
 12. The final measurement: a generated graph of 100 million edges with a few very large nodes, and a public one whose licence allows it. Neighbours within 1 to 4 steps of random and of the largest nodes, shortest paths up to 6, one chain of a million, through the server with memory.max=64M, swap off, direct I/O. Answers equal a plain breadth-first search in crates/bench. Times are reported, not judged.
 13. At least 12 failures with SQLSTATE and what still works.
 
-docs/development-plan/M30-graph-queries.md, about nine slices: scaffold; RecursiveUnion with the seen set; binding, SEARCH, CYCLE and EXPLAIN; steps through scan_many; graph catalog and syntax; GRAPH_TABLE; comparison with PostgreSQL and random graphs; lab run; an Owner slice. Recursive queries are complete and usable before any PGQ slice. The proof is the run of point 12. It must catch a planted query that visits a node twice, and one that drops the last round.
+docs/development-plan/M30-graph-queries.md, about nine slices: scaffold; RecursiveUnion with the seen set; binding, SEARCH, CYCLE and EXPLAIN; steps through scan_many; graph catalog and syntax; GRAPH_TABLE; comparison with PostgreSQL and random graphs; lab run, in a short rental window of its own (contracts A12); an Owner slice. Recursive queries are complete and usable before any PGQ slice. The proof is the run of point 12. It must catch a planted query that visits a node twice, and one that drops the last round.
 
 Check: `python3 docs/development-plan/tools/check_plan.py --expand M30`, then `python3 docs/development-plan/tools/check_plan.py`, which must end with PLAN CHECK PASSED (documents only otherwise)
 
