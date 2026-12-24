@@ -249,18 +249,6 @@ impl LongValues for Behind<'_> {
     }
 }
 
-/// Whether two values have the same bits.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::F32(a), Value::F32(b)) => a.to_bits() == b.to_bits(),
-        (Value::F64(a), Value::F64(b)) => a.to_bits() == b.to_bits(),
-        (Value::Vector(a), Value::Vector(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-        }
-        _ => a == b,
-    }
-}
-
 /// Reads every block back: all rows by batch, then some rows by their key, one value at a time.
 /// `each` gets every value of every batch.
 fn check(case: &Case, blocks: &[EncodedBlock], rng: &mut TestRng, mut each: impl FnMut(&Value)) {
@@ -303,7 +291,7 @@ fn check(case: &Case, blocks: &[EncodedBlock], rng: &mut TestRng, mut each: impl
                 for (row, expected) in rows.iter().enumerate() {
                     let value = out.get(row).unwrap();
                     assert!(
-                        same(&value, &expected.values[at]),
+                        value.same_bits(&expected.values[at]),
                         "{:?} {:?}, batch {batch} row {row} from row {first}",
                         def.id,
                         def.ty
@@ -327,7 +315,7 @@ fn check(case: &Case, blocks: &[EncodedBlock], rng: &mut TestRng, mut each: impl
             assert_eq!(absent, None, "row {row}: a branch without rows");
             for (column, value) in columns.iter().zip(&expected.values) {
                 let read = reader.read_value(column.id, (row - first) as u32).unwrap();
-                assert!(same(&read, value), "{:?} of row {row}", column.id);
+                assert!(read.same_bits(value), "{:?} of row {row}", column.id);
             }
         }
         first += rows.len();
