@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 /// Rows for one MiB of raw data. It is a whole number of rounds of [`RESULT_SIZES`], so a scale
 /// of `n` holds `4n` logs, not one more or fewer by chance, and the sizes of the medium results
-/// and the logs were chosen to fit it: measured once: 2,625 bytes a row over 400,000 rows of each
+/// and the logs were chosen to fit it: measured once: 2,624 bytes a row over 400,000 rows of each
 /// of seeds 1 to 3.
 const ROWS_PER_MIB: u64 = 400;
 
@@ -117,17 +117,17 @@ const LOG_GAP_MICROS: (u64, u64) = (0, 2_000_000);
 
 /// The messages of log lines, filled as [`fill`] says, each as likely as the others.
 const LOG_MESSAGES: [&str; 20] = [
-    "request ^ finished in ~ ms",
-    "request ^ started method=GET route=/@/@",
+    "request § finished in ~ ms",
+    "request § started method=GET route=/@/@",
     "retrying connection to @.example.com, attempt ~",
     "cache miss for key \"@:~\"",
     "cache hit for key \"@:~\"",
     "wrote ~ bytes to /var/lib/@/@.dat",
-    "user usr_^ signed in from region @",
+    "user usr_§ signed in from region @",
     "slow query took ~ ms: SELECT * FROM @ WHERE id = ~",
     "failed to parse \"C:\\@\\@.cfg\"\tskipping",
-    "worker ~ picked up job ^ from queue @",
-    "job ^ completed status=ok items=~",
+    "worker ~ picked up job § from queue @",
+    "job § completed status=ok items=~",
     "health check passed for @",
     "rate limit at ~ of ~ for client @",
     "compiled @ @ in ~ ms",
@@ -169,7 +169,7 @@ const ERRORS: [&str; 30] = [
     "patch does not apply at line ~",
     "test @_@ failed: left != right",
     "quota exceeded for project @",
-    "record ^ is locked by another writer",
+    "record § is locked by another writer",
     "unexpected end of JSON input at position ~",
 ];
 
@@ -778,7 +778,7 @@ const TOOLS: [Tool; 30] = [
         name: "deploy_service",
         args: &[
             ("service", S::Word),
-            ("version", S::Line(&["v~.~.~", "sha-^"])),
+            ("version", S::Line(&["v~.~.~", "sha-§"])),
             ("region", REGIONS),
             ("dry_run", S::Bool),
         ],

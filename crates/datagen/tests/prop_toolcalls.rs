@@ -138,7 +138,7 @@ fn assert_share(what: &str, part: usize, whole: usize, least: usize, most: usize
 fn the_rows_of_seeds_1_2_and_3_never_change() {
     let found = [1, 2, 3].map(|seed| format!("{:016x}", fingerprint(&batches(seed, 1))));
     // Recorded from this code. A change here changes every result measured on this dataset.
-    let recorded = ["68746edbc24c733d", "a13886d6478c6522", "9612bc8ac69f3306"];
+    let recorded = ["4a2ec9aeec64d7ec", "23bad60f293d1b6a", "06124f5c8abc598d"];
     assert_eq!(found, recorded);
 }
 

@@ -332,7 +332,7 @@ fn uuid_v7(unix_ms: u64, rng: &mut DataRng) -> [u8; 16] {
     ]
 }
 
-/// Adds `template` with `@` as a word, `~` as a number below 10,000 and `^` as 8 hex digits.
+/// Adds `template` with `@` as a word, `~` as a number below 10,000 and `§` as 8 hex digits.
 pub(crate) fn fill(out: &mut String, template: &str, rng: &mut DataRng) {
     for c in template.chars() {
         match c {
@@ -341,7 +341,7 @@ pub(crate) fn fill(out: &mut String, template: &str, rng: &mut DataRng) {
             '~' => {
                 let _ = write!(out, "{}", rng.below(10_000));
             }
-            '^' => {
+            '§' => {
                 let _ = write!(out, "{:08x}", rng.next_u64() >> 32);
             }
             other => out.push(other),
@@ -496,7 +496,7 @@ const PASTED_HEADINGS: (u64, u64) = (1, 4);
 const GAP_MICROS: (u64, u64) = (1_000_000, 120_000_000);
 
 /// The languages of code blocks, each as likely as the others, with the lines they are made of.
-/// `@`, `~` and `^` are filled as [`fill`] says.
+/// `@`, `~` and `§` are filled as [`fill`] says.
 const LANGUAGES: [(&str, &[&str]); 4] = [
     (
         "python",
@@ -551,9 +551,9 @@ const LANGUAGES: [(&str, &[&str]); 4] = [
 
 /// The replies of tools in a chat, one line of JSON each, each as likely as the others.
 const TOOL_REPLIES: [&str; 5] = [
-    r#"{"status":"ok","id":"^","items":~}"#,
+    r#"{"status":"ok","id":"§","items":~}"#,
     r#"{"status":"error","code":~,"message":"@ @ @","retryable":false}"#,
-    r#"{"results":[{"title":"@ @","url":"https://@.example.com/@","score":~},{"title":"@ @ @","url":"https://@.example.com/@/^","score":~}],"total":~}"#,
+    r#"{"results":[{"title":"@ @","url":"https://@.example.com/@","score":~},{"title":"@ @ @","url":"https://@.example.com/@/§","score":~}],"total":~}"#,
     r#"{"ok":true,"path":"/srv/app/@/@.txt","bytes":~,"modified":null}"#,
     r#"{"rows":[{"id":~,"name":"@","active":true},{"id":~,"name":"@","active":false}],"took_ms":~}"#,
 ];
