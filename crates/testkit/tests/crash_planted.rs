@@ -13,6 +13,7 @@ use env::{DbPath, Env, Faults, OpenOpts, Sim, Step, TaskHandle, task_fn};
 use planted::store::{Bug, CounterStore, encode, header};
 use planted::{budget, caught, clean};
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use testkit::{TestRng, for_each_sim};
 
@@ -267,6 +268,39 @@ fn a_crash_during_reopen_three_times_changes_nothing() {
             compare(&found, &told);
         },
     );
+}
+
+/// Set in the child of the next test.
+const CHILD: &str = "CRASH_PLANTED_CHILD";
+
+/// `for_each_sim` itself, which M01-S6 could not test without a simulator.
+#[test]
+fn for_each_sim_prints_the_trace_and_the_replay_line_of_a_failing_seed() {
+    if std::env::var_os(CHILD).is_some() {
+        for_each_sim(
+            3,
+            |_| Faults::none(),
+            |sim, _| {
+                let store = CounterStore::open(&sim.env(), &budget(), Bug::None).unwrap();
+                store.add("a", 1).unwrap();
+                panic!("planted");
+            },
+        );
+    }
+    let test = std::thread::current().name().unwrap().to_owned();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([&test, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .env_remove("TEST_SEED")
+        .env_remove("TEST_SEED_START")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{err}");
+    let replay = format!("TEST_SEED=1 cargo test -p testkit --test crash_planted {test} ");
+    for expected in ["trace of seed 1:\n", "\twrite\tcounters.log\t16\t", &replay] {
+        assert!(err.contains(expected), "no {expected:?} in:\n{err}");
+    }
 }
 
 #[test]
