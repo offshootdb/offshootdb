@@ -373,7 +373,9 @@ dependencies = [
  "aws-lc-rs",
  "base",
  "clap",
+ "datagen",
  "duckdb",
+ "format",
  "parquet",
  "postgres",
  "rand_chacha",
@@ -381,6 +383,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "testkit",
  "toml",
 ]
 
@@ -809,6 +812,11 @@ dependencies = [
 [[package]]
 name = "datagen"
 version = "0.1.0"
+dependencies = [
+ "base",
+ "rand_chacha",
+ "testkit",
+]
 
 [[package]]
 name = "digest"

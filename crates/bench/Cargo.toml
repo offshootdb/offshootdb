@@ -24,6 +24,8 @@ rivals = [
 
 [dependencies]
 base = { workspace = true }
+datagen = { workspace = true }
+format = { workspace = true }
 aws-lc-rs = { workspace = true }
 clap = { workspace = true }
 rand_chacha = { workspace = true }
@@ -38,6 +40,9 @@ parquet = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }
 rocksdb = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
+
+[dev-dependencies]
+testkit = { workspace = true }
 
 # Read by `cargo xtask check`, CI and the nightly run (contracts A5).
 [package.metadata.check]

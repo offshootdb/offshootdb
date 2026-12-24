@@ -9,6 +9,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+base.workspace = true
+rand_chacha.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true
+
 # Read by `cargo xtask check`, CI and the nightly run (contracts A5).
 [package.metadata.check]
 features = []
