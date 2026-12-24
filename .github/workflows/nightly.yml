@@ -1,11 +1,18 @@
-# The long work (contracts A9). It runs when the repository variable NIGHTLY is "on", or by hand.
-# The lab job also needs the variable LAB_RUNNER to be "on".
+# What the owner's own computer cannot do (contracts A9), on hosted x86_64. It runs once a week
+# when the repository variable NIGHTLY is "on", or by hand. That run is Miri, AddressSanitizer
+# and the fuzz group `format`. Started by hand with `everything`, it also runs every crash suite,
+# fuzz group and slow test.
 name: nightly
 
 on:
   schedule:
-    - cron: "17 1 * * *"
+    - cron: "17 1 * * 0"
   workflow_dispatch:
+    inputs:
+      everything:
+        description: Also every crash suite, fuzz group and slow test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,9 +52,16 @@ jobs:
       - run: rustup toolchain install
       - name: Fuzz target groups and crash suites
         id: list
+        env:
+          EVERYTHING: ${{ inputs.everything }}
         run: |
           groups=$(cargo xtask nightly groups)
           suites=$(cargo xtask nightly suites)
+          # Without `everything`: only the group `format`, for its AVX2 paths, and no crash suite.
+          if [ "$EVERYTHING" != "true" ]; then
+            groups=$(jq -c 'map(select(. == "format"))' <<<"$groups")
+            suites='[]'
+          fi
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
@@ -167,7 +181,7 @@ jobs:
           overwrite: true
 
   slow:
-    if: vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.everything
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -280,61 +294,8 @@ jobs:
           path: ${{ runner.temp }}/report
           overwrite: true
 
-  lab:
-    # Only main may use the lab machine.
-    if: >-
-      (vars.NIGHTLY == 'on' || github.event_name == 'workflow_dispatch')
-      && vars.LAB_RUNNER == 'on' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, lab]
-    timeout-minutes: 720
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Keeps the machine's own files in lab/machine, which are never committed.
-          clean: false
-          persist-credentials: false
-      - run: rustup toolchain install
-      - name: Lab runs
-        timeout-minutes: 690
-        env:
-          # The runs to repeat, separated by spaces.
-          LAB_RUNS: ${{ vars.LAB_RUNS || 'baseline' }}
-        # The log stays outside the checkout: a file there would mark the results as dirty.
-        run: |
-          for run in $LAB_RUNS; do
-            cargo xtask lab "$run"
-          done 2>&1 | tee "$RUNNER_TEMP/nightly.log"
-      - name: Keep the results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-lab-results
-          path: lab/results
-          if-no-files-found: ignore
-          overwrite: true
-      - name: Keep the log
-        if: failure()
-        id: data
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-data-lab
-          path: ${{ runner.temp }}/nightly.log
-          if-no-files-found: ignore
-          overwrite: true
-      - name: Write the report
-        if: failure()
-        env:
-          URL: ${{ steps.data.outputs.artifact-url }}
-        run: bash .github/scripts/nightly-issue.sh collect lab "$URL" "$RUNNER_TEMP/nightly.log" "$RUNNER_TEMP/report"
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-report-lab
-          path: ${{ runner.temp }}/report
-          overwrite: true
-
   report:
-    needs: [plan, fuzz, crash, slow, miri, asan, lab]
+    needs: [plan, fuzz, crash, slow, miri, asan]
     if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -360,10 +321,9 @@ jobs:
           SLOW: ${{ needs.slow.result }}
           MIRI: ${{ needs.miri.result }}
           ASAN: ${{ needs.asan.result }}
-          LAB: ${{ needs.lab.result }}
         run: |
           mkdir -p reports
           printf 'Run: %s\n' "$RUN_URL" > reports/run.md
           printf '%s: %s\n' plan "$PLAN" fuzz "$FUZZ" crash "$CRASH" slow "$SLOW" \
-            miri "$MIRI" asan "$ASAN" lab "$LAB" > reports/results.txt
+            miri "$MIRI" asan "$ASAN" > reports/results.txt
           bash script/nightly-issue.sh report reports
