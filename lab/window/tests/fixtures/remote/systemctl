@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The user unit lab-window: start runs its ExecStart to the end, and again after a "reboot".
+set -euo pipefail
+[ "${1:-}" != --user ] || shift
+unit=$HOME/.config/systemd/user/lab-window.service
+case ${1:-} in
+    daemon-reload) ;;
+    enable) echo enabled >"$HOME/enabled" ;;
+    is-active) [ -f "$HOME/unit-active" ] ;;
+    reboot)
+        echo "boot-$RANDOM$RANDOM" >"$LAB_ROOT/proc/sys/kernel/random/boot_id"
+        echo reboot >>"$HOME/reboots"
+        : >"$HOME/rebooting"
+        ;;
+    start)
+        while :; do
+            line=$(sed -n 's/^ExecStart=//p' "$unit")
+            line=${line//%h/$HOME}
+            # shellcheck disable=SC2086 # The words of ExecStart, without spaces in any path here.
+            $line >>"$HOME/unit.log" 2>&1 || true
+            [ -f "$HOME/rebooting" ] || break
+            rm "$HOME/rebooting"
+            [ -f "$HOME/enabled" ] || break
+        done
+        ;;
+    *) exit 2 ;;
+esac

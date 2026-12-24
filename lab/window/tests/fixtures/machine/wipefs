@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" != --no-act ]; then
+    echo "a test failure: wipefs was called without --no-act" >>"$FAKE/machine/wiped"
+    exit 9
+fi
+cat "$FAKE/machine/disks/$(basename "$2")/wipefs"

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+m=$FAKE/machine
+column=$2
+shift 2
+whole=false
+if [ "$1" = -T ]; then
+    whole=true
+    shift
+fi
+case $1 in
+    /) source=$(cat "$m/root-source") options=rw,relatime ;;
+    /boot | /boot/efi) exit 1 ;;
+    *)
+        if [ -f "$m/lab-mounted" ]; then
+            source=$(cat "$m/lab-mounted") options=rw,noatime
+        elif [ "$whole" = true ]; then
+            source=$(cat "$m/root-source") options=rw,relatime
+        else
+            exit 1
+        fi
+        ;;
+esac
+case $column in
+    SOURCE) echo "$source" ;;
+    OPTIONS) echo "$options" ;;
+    FSTYPE) echo ext4 ;;
+esac

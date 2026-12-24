@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Counts rows, or writes the file that a COPY names.
+set -euo pipefail
+for sql in "$@"; do :; done
+case $sql in
+    "COPY "*)
+        file=${sql##*TO \'}
+        head -c 1234 /dev/zero >"${file%%\'*}"
+        printf '%s\n' "$sql" >>"$FAKE/copy.log"
+        ;;
+    *parquet*) cat "$FAKE/count-parquet" ;;
+    *) cat "$FAKE/count-duckdb" ;;
+esac

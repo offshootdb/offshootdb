@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+m=$FAKE/machine
+case $1 in
+    -L)
+        [ -f "$m/label" ] || exit 2
+        cat "$m/label"
+        ;;
+    -p)
+        dir=$m/disks/$(basename "$2")
+        [ -s "$dir/blkid" ] || exit 2
+        cat "$dir/blkid"
+        ;;
+    *) exit 4 ;;
+esac

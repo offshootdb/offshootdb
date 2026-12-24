@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case ${1:-} in
+    -m) cat "$FAKE/machine/arch" ;;
+    -r) cat "$FAKE/machine/kernel" ;;
+    *) echo Linux ;;
+esac

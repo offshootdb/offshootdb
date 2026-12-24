@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = -p=CORE,SOCKET ]; then
+    echo "# Core,Socket"
+    cores=$(cat "$FAKE/machine/cores")
+    for ((i = 0; i < cores; i++)); do
+        printf '%s,0\n%s,0\n' "$i" "$i"
+    done
+else
+    echo "  Model name:             Test Processor 9000"
+fi

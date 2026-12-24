@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shift
+for path in "$@"; do
+    printf '4096\t%s\n' "$path"
+done

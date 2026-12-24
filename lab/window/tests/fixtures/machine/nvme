@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir=$FAKE/machine/disks/$(basename "$4")
+printf '{"critical_warning": %s, "media_errors": %s}\n' \
+    "$(cat "$dir/warning" 2>/dev/null || echo 0)" "$(cat "$dir/errors" 2>/dev/null || echo 0)"

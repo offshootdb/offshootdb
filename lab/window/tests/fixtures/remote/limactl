@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The parts of limactl that kit.sh calls. The VM is the pretend machine "vm".
+set -euo pipefail
+status() { cat "$FAKE/vm-status" 2>/dev/null || echo Running; }
+case $1 in
+    list) status ;;
+    start) echo Running >"$FAKE/vm-status" ;;
+    shell)
+        shift
+        [ "$1" != --workdir ] || shift 2
+        shift
+        [ "$(status)" = Running ] || exit 1
+        machine=$FAKE/hosts/vm
+        mkdir -p "$machine/home" "$machine/root/proc/sys/kernel/random"
+        [ -f "$machine/root/proc/sys/kernel/random/boot_id" ] || echo boot-1 >"$machine/root/proc/sys/kernel/random/boot_id"
+        export HOME=$machine/home LAB_MOUNT=$machine/lab LAB_ROOT=$machine/root
+        exec "$@"
+        ;;
+    *) exit 2 ;;
+esac

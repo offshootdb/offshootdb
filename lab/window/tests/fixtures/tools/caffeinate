@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shift
+echo caffeinate >>"$FAKE/caffeinate.log"
+exec "$@"

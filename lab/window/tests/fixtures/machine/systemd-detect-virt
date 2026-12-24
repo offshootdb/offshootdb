@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Like the real one: "none" comes with exit 1.
+set -euo pipefail
+cat "$FAKE/machine/virt"
+[ "$(cat "$FAKE/machine/virt")" != none ]
