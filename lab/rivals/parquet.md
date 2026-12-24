@@ -46,6 +46,8 @@ Reported by `settings()`, not set:
 |---|---|
 | `decode_native_batch_size` | The batch size that was faster for the last reader. |
 | `file_row_groups` | The row groups the file has. |
+| `file_version` | The format version written in the footer, 1 or 2. |
+| `file_compression` | The codec of every column chunk, read from the file. The file does not record the level. |
 | `file_encodings` | The encodings each column was really written with, read from the file. |
 | `file_has_page_index` | That every column chunk has its page index. |
 

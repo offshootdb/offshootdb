@@ -315,6 +315,7 @@ impl Rival for Postgres {
                 for (name, value) in self.configuration() {
                     settings.insert(name.to_owned(), value);
                 }
+                settings.insert("locale".to_owned(), "C".to_owned());
             }
             Some(store) => {
                 let mut names: Vec<&str> = self.configuration().iter().map(|l| l.0).collect();
@@ -344,6 +345,17 @@ impl Rival for Postgres {
                     let value: String = row.try_get(1).map_err(|e| pg("settings", &e))?;
                     settings.insert(name, value);
                 }
+                // The collation the database was made with, which initdb took from `--locale`.
+                let row = store
+                    .client
+                    .borrow_mut()
+                    .query_one(
+                        "SELECT datcollate FROM pg_database WHERE datname = current_database()",
+                        &[],
+                    )
+                    .map_err(|e| pg("settings", &e))?;
+                let locale = row.try_get(0).map_err(|e| pg("settings", &e))?;
+                settings.insert("locale".to_owned(), locale);
             }
         }
         for (name, value) in [
@@ -352,7 +364,6 @@ impl Rival for Postgres {
                 "load",
                 "COPY FROM STDIN (FORMAT binary), then the primary key",
             ),
-            ("locale", "C"),
         ] {
             settings.insert(name.to_owned(), value.to_owned());
         }

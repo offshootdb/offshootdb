@@ -224,6 +224,18 @@ impl Rival for Parquet {
                 .iter()
                 .all(|c| c.column_index_offset().is_some() && c.offset_index_offset().is_some());
             let encodings = Vec::from_iter(encodings).join(" ");
+            let codecs: BTreeSet<String> = chunks
+                .iter()
+                .map(|chunk| format!("{:?}", chunk.compression()))
+                .collect();
+            settings.insert(
+                "file_version".to_owned(),
+                metadata.file_metadata().version().to_string(),
+            );
+            settings.insert(
+                "file_compression".to_owned(),
+                Vec::from_iter(codecs).join(" "),
+            );
             settings.insert(
                 "file_row_groups".to_owned(),
                 metadata.num_row_groups().to_string(),

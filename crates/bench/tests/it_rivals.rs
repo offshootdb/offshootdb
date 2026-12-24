@@ -15,6 +15,7 @@ use base::{
 use bench::rivals::{self, ALL, Rival, RivalOpts, RivalReader};
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -933,4 +934,138 @@ fn postgres_refuses_a_folder_that_is_not_empty() {
         "{result:?}"
     );
     assert_eq!(processes_of(&folder.0), 0);
+}
+
+// What the profiles and the settings promise.
+
+/// Loads and settles, and returns what the rival then says it used.
+fn settings_after_a_load(
+    rival: &str,
+    profile: &str,
+    schema: &TableSchema,
+    rows: &[Vec<Value>],
+) -> BTreeMap<String, String> {
+    let dir = dir(rival);
+    let mut loaded = open(rival, profile, &dir.0);
+    load(loaded.as_mut(), schema, rows).unwrap();
+    loaded.settle().unwrap();
+    assert_settings_are_written_down(loaded.as_ref(), &dir.0);
+    loaded.settings().unwrap()
+}
+
+#[test]
+fn a_sqlite_profile_sets_the_page_size_and_the_kind_of_table() {
+    let schema = main_schema();
+    let rows = main_rows(&mut ChaCha8Rng::seed_from_u64(7), 100);
+    for &profile in rivals::profiles("sqlite").unwrap() {
+        let used = settings_after_a_load("sqlite", profile, &schema, &rows);
+        let (page_size, table) = profile.split_once('-').unwrap();
+        assert_eq!(used["page_size"], page_size, "{profile}");
+        let without_rowid = (table == "without-rowid").to_string();
+        assert_eq!(used["without_rowid"], without_rowid, "{profile}");
+    }
+}
+
+#[test]
+fn a_rocksdb_profile_sets_the_block_size_and_the_number_style() {
+    let schema = main_schema();
+    let rows = main_rows(&mut ChaCha8Rng::seed_from_u64(7), 5_000);
+    let mut data_bytes = BTreeMap::new();
+    for &profile in rivals::profiles("rocksdb").unwrap() {
+        let used = settings_after_a_load("rocksdb", profile, &schema, &rows);
+        let (block, style) = profile.split_once("k-").unwrap();
+        let block_size = block.parse::<u64>().unwrap() * 1024;
+        assert_eq!(used["block_size"], block_size.to_string(), "{profile}");
+        assert_eq!(used["number_style"], style, "{profile}");
+        data_bytes.insert(profile.to_owned(), used["data_bytes"].clone());
+    }
+    // The name of the style is not enough: the values must be written otherwise.
+    for block in ["16k", "32k", "64k"] {
+        assert_ne!(
+            data_bytes[&format!("{block}-varint")],
+            data_bytes[&format!("{block}-fixed")],
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn a_parquet_profile_sets_the_encodings_of_the_file() {
+    // Enough different values that the dictionaries overflow and the fallback is used.
+    let schema = schema(
+        &[ColumnType::I64, ColumnType::F64, ColumnType::Text],
+        &[1],
+        &[],
+    );
+    let rows: Vec<Vec<Value>> = (0..200_000_i64)
+        .map(|i| {
+            let note = format!("note number {i}");
+            vec![
+                Value::I64(i),
+                Value::F64(i as f64 * 0.7),
+                Value::Text(note.into()),
+            ]
+        })
+        .collect();
+    for &profile in rivals::profiles("parquet").unwrap() {
+        let used = settings_after_a_load("parquet", profile, &schema, &rows);
+        let version = if profile == "dict-plain" { "1" } else { "2" };
+        assert_eq!(used["file_version"], version, "{profile}");
+        assert!(used["file_compression"].starts_with("ZSTD"), "{profile}");
+        let encodings = &used["file_encodings"];
+        assert_eq!(
+            encodings.contains("DELTA_BINARY_PACKED"),
+            profile != "dict-plain",
+            "{profile}: {encodings}"
+        );
+        assert_eq!(
+            encodings.contains("BYTE_STREAM_SPLIT"),
+            profile == "dict-delta-bss",
+            "{profile}: {encodings}"
+        );
+    }
+}
+
+#[test]
+fn a_busy_checkpoint_in_sqlite_is_an_error() {
+    let schema = main_schema();
+    let rows = main_rows(&mut ChaCha8Rng::seed_from_u64(7), 100);
+    let dir = dir("sqlite");
+    let profile = rivals::profiles("sqlite").unwrap()[0];
+    let mut loaded = open("sqlite", profile, &dir.0);
+    load(loaded.as_mut(), &schema, &rows).unwrap();
+
+    // Someone else is reading from the log, so the checkpoint cannot empty it.
+    let other = rusqlite::Connection::open(dir.0.join("data.sqlite")).unwrap();
+    other.execute_batch("BEGIN").unwrap();
+    let count: i64 = other
+        .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 100);
+    let result = loaded.settle();
+    let Err(Error::InvalidArgument(message)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(message.contains("checkpoint"), "{message}");
+
+    // Once they are gone it settles, and the failed try did not count as settled.
+    drop(other);
+    settle_and_measure(loaded.as_mut(), "sqlite", &dir.0);
+}
+
+#[test]
+#[ignore = "needs PostgreSQL 18"]
+fn postgres_reports_what_its_server_uses() {
+    let schema = main_schema();
+    let rows = main_rows(&mut ChaCha8Rng::seed_from_u64(7), 10);
+    let used = settings_after_a_load("postgres", "default", &schema, &rows);
+    for (name, value) in [
+        ("shared_buffers", "64MB"),
+        ("listen_addresses", ""),
+        ("default_toast_compression", "lz4"),
+        ("max_wal_size", "16GB"),
+        ("locale", "C"),
+    ] {
+        assert_eq!(used[name], value, "{name}");
+    }
 }
