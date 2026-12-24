@@ -137,13 +137,19 @@ impl Rocks {
     }
 
     /// The options as RocksDB wrote them to its folder. Before a load there is no folder yet, so
-    /// an empty database is made with the same options, read and removed.
+    /// an empty database is made with the same options, read and removed. It is made beside the
+    /// data folder, on the same file system: one in memory refuses direct reads.
     fn written_options(&self) -> Result<WrittenOptions> {
         if self.store.is_some() {
             return WrittenOptions::read(&self.opts.dir);
         }
         static PROBES: AtomicU64 = AtomicU64::new(0);
-        let probe = std::env::temp_dir().join(format!(
+        let beside = self.opts.dir.parent();
+        let root = match beside.filter(|parent| !parent.as_os_str().is_empty()) {
+            Some(parent) => parent.to_owned(),
+            None => std::env::temp_dir(),
+        };
+        let probe = root.join(format!(
             "rival-probe-{}-{}",
             std::process::id(),
             PROBES.fetch_add(1, Ordering::Relaxed)
