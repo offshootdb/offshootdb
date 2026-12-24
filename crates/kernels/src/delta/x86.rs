@@ -105,16 +105,18 @@ mod avx2 {
         // Two rows at a time, then four, then eight: the numbers that go to one lane meet.
         let pairs = |x, y| [_mm256_unpacklo_epi16(x, y), _mm256_unpackhi_epi16(x, y)];
         let fours = |x, y| [_mm256_unpacklo_epi32(x, y), _mm256_unpackhi_epi32(x, y)];
-        let (ab, cd, ef, gh) = (pairs(a, b), pairs(c, d), pairs(e, f), pairs(g, h));
-        let top = [fours(ab[0], cd[0]), fours(ab[1], cd[1])];
-        let bottom = [fours(ef[0], gh[0]), fours(ef[1], gh[1])];
-        for (i, (x, y)) in top
-            .as_flattened()
-            .iter()
-            .zip(bottom.as_flattened())
-            .enumerate()
-        {
-            let lanes = [_mm256_unpacklo_epi64(*x, *y), _mm256_unpackhi_epi64(*x, *y)];
+        let ([ab0, ab1], [cd0, cd1]) = (pairs(a, b), pairs(c, d));
+        let ([ef0, ef1], [gh0, gh1]) = (pairs(e, f), pairs(g, h));
+        // Every register has its own name, and the loops count: the compiler does not unroll a
+        // loop over arrays of arrays joined into one by an iterator, and keeps them in memory.
+        let ([t0, t1], [t2, t3]) = (fours(ab0, cd0), fours(ab1, cd1));
+        let ([b0, b1], [b2, b3]) = (fours(ef0, gh0), fours(ef1, gh1));
+        let (top, bottom) = ([t0, t1, t2, t3], [b0, b1, b2, b3]);
+        for i in 0..4 {
+            let lanes = [
+                _mm256_unpacklo_epi64(top[i], bottom[i]),
+                _mm256_unpackhi_epi64(top[i], bottom[i]),
+            ];
             for (j, both) in lanes.into_iter().enumerate() {
                 let at = lane + 2 * i + j;
                 write_u16(out, at, first, _mm256_castsi256_si128(both));
@@ -130,18 +132,15 @@ mod avx2 {
         let [a, b, c, d, e, f, g, h] = rows;
         let pairs = |x, y| [_mm256_unpacklo_epi32(x, y), _mm256_unpackhi_epi32(x, y)];
         let fours = |x, y| [_mm256_unpacklo_epi64(x, y), _mm256_unpackhi_epi64(x, y)];
-        let (ab, cd, ef, gh) = (pairs(a, b), pairs(c, d), pairs(e, f), pairs(g, h));
+        let ([ab0, ab1], [cd0, cd1]) = (pairs(a, b), pairs(c, d));
+        let ([ef0, ef1], [gh0, gh1]) = (pairs(e, f), pairs(g, h));
         // Register i of the top holds lanes i and i + 4 of the first four rows.
-        let top = [fours(ab[0], cd[0]), fours(ab[1], cd[1])];
-        let bottom = [fours(ef[0], gh[0]), fours(ef[1], gh[1])];
-        for (i, (x, y)) in top
-            .as_flattened()
-            .iter()
-            .zip(bottom.as_flattened())
-            .enumerate()
-        {
-            let low = _mm256_permute2x128_si256::<0x20>(*x, *y);
-            let high = _mm256_permute2x128_si256::<0x31>(*x, *y);
+        let ([t0, t1], [t2, t3]) = (fours(ab0, cd0), fours(ab1, cd1));
+        let ([b0, b1], [b2, b3]) = (fours(ef0, gh0), fours(ef1, gh1));
+        let (top, bottom) = ([t0, t1, t2, t3], [b0, b1, b2, b3]);
+        for i in 0..4 {
+            let low = _mm256_permute2x128_si256::<0x20>(top[i], bottom[i]);
+            let high = _mm256_permute2x128_si256::<0x31>(top[i], bottom[i]);
             write_u32(out, lane + i, first, low);
             write_u32(out, lane + i + 4, first, high);
         }
