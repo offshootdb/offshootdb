@@ -9,8 +9,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Read by `cargo xtask check`, CI and the nightly run (contracts A5).
+[dependencies]
+base.workspace = true
+crc32c.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+testkit.workspace = true
+
+[[bench]]
+name = "kernels"
+harness = false
+
+# Read by `cargo xtask check`, CI and the nightly run (contracts A5). The Miri filters are bare
+# names, so that they match the unit tests and the tests named after a kernel.
 [package.metadata.check]
 features = []
-miri = []
+miri = ["crc", "delta", "filter", "keycmp", "unpack"]
 mem64 = []

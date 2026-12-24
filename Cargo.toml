@@ -44,6 +44,8 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 clap = { version = "4.6.10", features = ["derive"] }
+crc32c = "0.6.9"
+criterion = "0.8.2"
 io-uring = "0.7.17"
 loom = "0.7.3"
 proptest = "1.12.0"
@@ -53,6 +55,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.24"
 toml = "1.2.3"
 tracing = "0.1.45"
+zstd = { version = "0.14.6", default-features = false, features = ["zdict_builder"] }
 
 [workspace.lints.rust]
 # Allowed by attribute only in env/src/buf.rs, env/src/real/, testkit/src/alloc.rs and kernels.
