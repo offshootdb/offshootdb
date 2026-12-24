@@ -196,6 +196,15 @@ mod tests {
         assert_eq!(raw_bytes(&batch), 3 * 4 + (5 + 6 + 7));
         batch.selection = Some(vec![0, 2]);
         assert_eq!(raw_bytes(&batch), 2 * 4 + (5 + 7));
+        // A selected row that is null in both columns counts nothing.
+        for column in &mut batch.columns {
+            column.push(&Value::Null).unwrap();
+        }
+        batch.rows = 4;
+        batch.selection = Some(vec![0, 3]);
+        assert_eq!(raw_bytes(&batch), 4 + 5);
+        batch.selection = None;
+        assert_eq!(raw_bytes(&batch), 3 * 4 + (5 + 6 + 7));
     }
 
     #[test]
