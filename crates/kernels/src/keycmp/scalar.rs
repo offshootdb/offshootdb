@@ -9,6 +9,7 @@ pub(super) fn table() -> Table {
     }
 }
 
-fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+/// Also what the wide versions run for a slice too short for a register.
+pub(super) fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
