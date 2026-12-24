@@ -1,0 +1,25 @@
+[package]
+name = "testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base.workspace = true
+env = { workspace = true, features = ["sim"] }
+proptest.workspace = true
+rand_chacha.workspace = true
+
+[target.'cfg(loom)'.dependencies]
+loom.workspace = true
+
+# Read by `cargo xtask check`, CI and the nightly run (contracts A5).
+[package.metadata.check]
+features = []
+miri = ["alloc::"]
+mem64 = []

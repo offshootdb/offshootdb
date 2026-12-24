@@ -189,7 +189,7 @@ pub struct Metric { pub name: String, pub system: String, pub unit: String, pub 
 
 - `.github/workflows/ci.yml`, on every pull request, on Linux x86_64, Linux aarch64 and macOS: format, clippy, all tests, short fuzz, 200 seeds of every crash suite, golden check, name check, `cargo-deny`. A merge needs all of it green.
 - `.github/workflows/nightly.yml`: one hour of fuzzing per target group, 20,000 new crash seeds, slow tests, Miri on the modules that hold `unsafe` pointer code, AddressSanitizer, and the lab regression runs on the self-hosted `lab` runner. A failure opens or updates one issue labelled `nightly`, with the seed or input attached.
-- `cargo-deny` (`deny.toml`) allows Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 and NCSA (fuzzing only). It bans `rocksdb`, `rusqlite`, `duckdb`, `parquet` and `postgres` everywhere except `crates/bench` and test code.
+- `cargo-deny` (`deny.toml`) allows Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 and NCSA (fuzzing only). It bans `rocksdb`, `rusqlite`, `duckdb`, `parquet` and `postgres` everywhere except `crates/bench`.
 
 ### A10. Decisions and documents
 
@@ -570,7 +570,7 @@ User tables start at id 1,000. SQL clients see PostgreSQL's SQLSTATE codes; the 
 | `experimental.gpu` | M21 | Never by default; the owner decides after Gate 5 |
 | `experimental.change_feed`, `experimental.live_views`, `experimental.object_tier`, `experimental.graph` | M27 to M30 | Set by their own plans, and added by their own scaffolds |
 
-Every switch is listed from M01 on with a `built` flag in `crates/base/src/settings/experimental.rs`, which each milestone's scaffold flips. Turning on one that is not built yet is `NotSupported`. A switched-off feature returns `NotSupported` and names the switch. It is never silently ignored: with `experimental.row_security` off, `ENABLE ROW LEVEL SECURITY` is an error. A database that already uses a feature refuses to open with its switch off. Merge notes (table 66) are the exception, because an ordinary fast-forward writes them too.
+Every switch of M07 to M21 is listed from M01 on with a `built` flag in `crates/base/src/settings/experimental.rs`, which each milestone's scaffold flips. Turning on one that is not built yet is `NotSupported`. A switched-off feature returns `NotSupported` and names the switch. It is never silently ignored: with `experimental.row_security` off, `ENABLE ROW LEVEL SECURITY` is an error. A database that already uses a feature refuses to open with its switch off. Merge notes (table 66) are the exception, because an ordinary fast-forward writes them too.
 
 ### B23. Allowed dependencies
 

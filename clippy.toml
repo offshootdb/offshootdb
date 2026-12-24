@@ -1,0 +1,54 @@
+# Disk, time, randomness and background work go through crates/env only (contracts A3).
+# crates/env, cli, bench, xtask, testkit and tests are exempt and say so by attribute.
+disallowed-methods = [
+    { path = "std::fs::canonicalize", reason = "use env::Disk" },
+    { path = "std::fs::copy", reason = "use env::Disk" },
+    { path = "std::fs::create_dir", reason = "use env::Disk" },
+    { path = "std::fs::create_dir_all", reason = "use env::Disk" },
+    { path = "std::fs::exists", reason = "use env::Disk" },
+    { path = "std::fs::hard_link", reason = "use env::Disk" },
+    { path = "std::fs::metadata", reason = "use env::Disk" },
+    { path = "std::fs::read", reason = "use env::Disk" },
+    { path = "std::fs::read_dir", reason = "use env::Disk" },
+    { path = "std::fs::read_link", reason = "use env::Disk" },
+    { path = "std::fs::read_to_string", reason = "use env::Disk" },
+    { path = "std::fs::remove_dir", reason = "use env::Disk" },
+    { path = "std::fs::remove_dir_all", reason = "use env::Disk" },
+    { path = "std::fs::remove_file", reason = "use env::Disk" },
+    { path = "std::fs::rename", reason = "use env::Disk" },
+    { path = "std::fs::set_permissions", reason = "use env::Disk" },
+    { path = "std::fs::symlink_metadata", reason = "use env::Disk" },
+    { path = "std::fs::write", reason = "use env::Disk" },
+    { path = "std::path::Path::canonicalize", reason = "use env::Disk" },
+    { path = "std::path::Path::exists", reason = "use env::Disk" },
+    { path = "std::path::Path::is_dir", reason = "use env::Disk" },
+    { path = "std::path::Path::is_file", reason = "use env::Disk" },
+    { path = "std::path::Path::is_symlink", reason = "use env::Disk" },
+    { path = "std::path::Path::metadata", reason = "use env::Disk" },
+    { path = "std::path::Path::read_dir", reason = "use env::Disk" },
+    { path = "std::path::Path::read_link", reason = "use env::Disk" },
+    { path = "std::path::Path::symlink_metadata", reason = "use env::Disk" },
+    { path = "std::path::Path::try_exists", reason = "use env::Disk" },
+    { path = "std::time::Instant::now", reason = "use env::Clock" },
+    { path = "std::time::Instant::elapsed", reason = "use env::Clock" },
+    { path = "std::time::SystemTime::now", reason = "use env::Clock" },
+    { path = "std::time::SystemTime::elapsed", reason = "use env::Clock" },
+    { path = "std::thread::sleep", reason = "use env::Tasks" },
+    { path = "std::thread::spawn", reason = "use env::Tasks" },
+    { path = "std::thread::scope", reason = "use env::Tasks" },
+    { path = "std::thread::Builder::spawn", reason = "use env::Tasks" },
+    { path = "std::thread::Builder::spawn_scoped", reason = "use env::Tasks" },
+    { path = "std::hash::RandomState::new", reason = "use env::Rng" },
+]
+disallowed-types = [
+    { path = "std::fs::DirBuilder", reason = "use env::Disk" },
+    { path = "std::fs::File", reason = "use env::Disk" },
+    { path = "std::fs::OpenOptions", reason = "use env::Disk" },
+    { path = "std::time::Instant", reason = "use env::Clock" },
+    { path = "std::time::SystemTime", reason = "use env::Clock" },
+]
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

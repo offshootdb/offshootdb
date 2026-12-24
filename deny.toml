@@ -1,0 +1,38 @@
+# Licences, banned crates and sources (contracts A9).
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+# NCSA is for fuzzing only: libfuzzer-sys, which the fuzz workspace alone uses.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+
+[licenses.private]
+# Our own unpublished crates.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+# Other databases: only crates/bench may depend on them.
+deny = [
+    { crate = "rocksdb", wrappers = ["bench"] },
+    { crate = "rusqlite", wrappers = ["bench"] },
+    { crate = "duckdb", wrappers = ["bench"] },
+    { crate = "parquet", wrappers = ["bench"] },
+    { crate = "postgres", wrappers = ["bench"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
