@@ -525,6 +525,19 @@ mod tests {
     }
 
     #[test]
+    fn column_data_of_another_class_is_corrupt() {
+        let mut bytes = Vec::new();
+        AlpRd.encode(&f64s(vec![1.5]), &mut bytes).unwrap();
+        // The class byte of the prelude: integers of 64 bits, which this encoding does not take.
+        bytes[2] = 4;
+        let mut out = ColumnVector::new(ColumnType::I64);
+        let batch = AlpRd.decode_batch(&bytes, 0, &mut out);
+        assert!(matches!(batch, Err(Error::Corrupt { .. })), "{batch:?}");
+        let one = AlpRd.decode_one(&bytes, 0);
+        assert!(matches!(one, Err(Error::Corrupt { .. })), "{one:?}");
+    }
+
+    #[test]
     fn only_floats_are_taken() {
         let ints = ColumnVector {
             data: ColumnData::I32(vec![1]),
