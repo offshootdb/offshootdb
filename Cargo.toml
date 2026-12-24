@@ -30,6 +30,19 @@ datagen = { path = "crates/datagen" }
 bench = { path = "crates/bench" }
 testkit = { path = "crates/testkit" }
 
+# Used by bench alone, the other databases only behind its feature `rivals` (M02).
+arrow-array = "60.2.0"
+arrow-buffer = "60.2.0"
+arrow-schema = "60.2.0"
+duckdb = { version = "1.20001.0", default-features = false, features = ["bundled"] }
+parquet = { version = "60.2.0", default-features = false, features = ["arrow", "snap", "zstd"] }
+postgres = "0.19.15"
+rocksdb = { version = "0.25.0", default-features = false, features = ["bindgen-runtime", "zstd"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+# float_roundtrip: a number read back from a result file is the number that was written.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 clap = { version = "4.6.10", features = ["derive"] }
 io-uring = "0.7.17"
 loom = "0.7.3"

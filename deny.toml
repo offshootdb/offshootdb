@@ -15,7 +15,12 @@ allow = [
 ]
 confidence-threshold = 0.8
 # NCSA is for fuzzing only: libfuzzer-sys, which the fuzz workspace alone uses.
-exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
+# CC0-1.0 is for tiny-keccak alone, which only a wasm32 build of the benchmark's arrow crates
+# pulls in (docs/decisions/M02-S2.md).
+exceptions = [
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+]
 
 [licenses.private]
 # Our own unpublished crates.

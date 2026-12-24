@@ -9,6 +9,36 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The other databases. Off by default: they take long and much memory to build (contracts A5).
+rivals = [
+    "dep:arrow-array",
+    "dep:arrow-buffer",
+    "dep:arrow-schema",
+    "dep:duckdb",
+    "dep:parquet",
+    "dep:postgres",
+    "dep:rocksdb",
+    "dep:rusqlite",
+]
+
+[dependencies]
+base = { workspace = true }
+aws-lc-rs = { workspace = true }
+clap = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+arrow-array = { workspace = true, optional = true }
+arrow-buffer = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+duckdb = { workspace = true, optional = true }
+parquet = { workspace = true, optional = true }
+postgres = { workspace = true, optional = true }
+rocksdb = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+
 # Read by `cargo xtask check`, CI and the nightly run (contracts A5).
 [package.metadata.check]
 features = []
