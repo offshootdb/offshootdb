@@ -9,8 +9,44 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Builds `format::fuzz`, the fuzz targets.
+fuzzing = []
+# Counts the bytes of column data that each thread is handed, for the partial-decode tests.
+count-touched = []
+
+[dependencies]
+base.workspace = true
+kernels.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+testkit.workspace = true
+
+[[bench]]
+name = "int_encodings"
+harness = false
+
+[[bench]]
+name = "string_encodings"
+harness = false
+
+[[bench]]
+name = "float_encodings"
+harness = false
+
+[[bench]]
+name = "block_decode"
+harness = false
+
+[[bench]]
+name = "block_point_read"
+harness = false
+
 # Read by `cargo xtask check`, CI and the nightly run (contracts A5).
 [package.metadata.check]
-features = []
+features = ["fuzzing", "count-touched"]
 miri = []
 mem64 = []
