@@ -373,3 +373,91 @@ fn every_task_has_its_own_id_and_can_wait_for_another() {
     waiter.stop().unwrap();
     worker.stop().unwrap();
 }
+
+/// A wait inside a task. As in `Machine::wait`, success at the deadline means a lost wake.
+fn hears_of(env: &Env, flag: &AtomicBool) -> Result<()> {
+    let deadline = Mono(env.clock.mono().0 + 5 * SECOND);
+    env.tasks
+        .wait_until(&mut || flag.load(Ordering::Acquire), Some(deadline))?;
+    if env.clock.mono() < deadline {
+        Ok(())
+    } else {
+        Err(Error::Timeout)
+    }
+}
+
+/// Long enough for the other threads to look and to go back to sleep.
+fn let_the_others_sleep() {
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+/// The first task passes a wait and only then makes something true, without a `wake`. The second
+/// waits for that. The first gives way by a second wait or, with `idle`, by the end of its step.
+fn what_follows_a_wait_is_heard(idle: bool) {
+    let machine = Machine::new();
+    let made = Arc::new(AtomicBool::new(false));
+    let went_on = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(AtomicBool::new(false));
+    let first = {
+        let (env, made, went_on) = (machine.env.clone(), made.clone(), went_on.clone());
+        let seen = seen.clone();
+        machine.spawn(move || {
+            hears_of(&env, &made)?;
+            let_the_others_sleep();
+            went_on.store(true, Ordering::Release);
+            if idle {
+                return Ok(Step::Idle);
+            }
+            hears_of(&env, &seen)?;
+            Ok(Step::Done)
+        })
+    };
+    let second = {
+        let (env, first) = (machine.env.clone(), first.id());
+        machine.spawn(move || {
+            let_the_others_sleep();
+            made.store(true, Ordering::Release);
+            env.tasks.wake(first);
+            hears_of(&env, &went_on)?;
+            seen.store(true, Ordering::Release);
+            Ok(Step::Done)
+        })
+    };
+    machine
+        .wait(|| second.is_done() && (idle || first.is_done()))
+        .unwrap();
+    second.stop().unwrap();
+    first.stop().unwrap();
+}
+
+/// The simulator's `the_end_of_a_wait_is_progress`, on real threads.
+#[test]
+fn what_a_task_does_between_two_waits_is_heard() {
+    what_follows_a_wait_is_heard(false);
+}
+
+#[test]
+fn what_a_task_does_between_a_wait_and_going_idle_is_heard() {
+    what_follows_a_wait_is_heard(true);
+}
+
+#[test]
+fn what_a_thread_does_before_it_stops_a_task_is_heard_by_that_task() {
+    let machine = Machine::new();
+    let started = Arc::new(AtomicBool::new(false));
+    let go = Arc::new(AtomicBool::new(false));
+    let task = {
+        let (env, started, go) = (machine.env.clone(), started.clone(), go.clone());
+        machine.spawn(move || {
+            if !started.swap(true, Ordering::AcqRel) {
+                return Ok(Step::Worked);
+            }
+            hears_of(&env, &go)?;
+            Ok(Step::Done)
+        })
+    };
+    machine.wait(|| started.load(Ordering::Acquire)).unwrap();
+    let_the_others_sleep();
+    go.store(true, Ordering::Release);
+    task.stop().unwrap();
+}

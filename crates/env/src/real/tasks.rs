@@ -3,6 +3,11 @@
 //! No wake is lost. Each task has a `woken` flag that its thread clears before a step and tests
 //! before it sleeps. Each waiter reads a counter of progress before it tests its condition, and
 //! sleeps only if the counter has not moved since.
+//!
+//! A thread may make something true and tell nobody. The counter moves when that thread gives way:
+//! when it has to wait, when a step of its task ends, and when it stops a task. It does not move
+//! when a wait ends, since what the thread does next is what the others wait for. In the simulator
+//! a thread runs alone until it gives way, so a waiter there never looks too early.
 
 use super::clock::RealClock;
 use super::disk_pread::guard;
@@ -65,7 +70,8 @@ fn left(clock: &RealClock, moment: Mono) -> Option<Duration> {
 
 #[derive(Default)]
 struct Progressed {
-    /// Moves after every step that did work, every wake and every end of a task.
+    /// Moves at every wake, every end of a step or a task, and before a thread waits or stops a
+    /// task.
     count: u64,
     waiters: usize,
     /// The first task that panicked or never started. Every wait fails with it.
@@ -125,8 +131,14 @@ fn steps(mut task: Box<dyn Task>, bell: &Bell, shared: &Shared, clock: &RealCloc
         }
         match task.step()? {
             Step::Worked => shared.bump(),
-            Step::IdleUntil(moment) => bell.sleep(clock, Some(moment)),
-            Step::Idle => bell.sleep(clock, None),
+            Step::IdleUntil(moment) => {
+                shared.bump();
+                bell.sleep(clock, Some(moment));
+            }
+            Step::Idle => {
+                shared.bump();
+                bell.sleep(clock, None);
+            }
             Step::Done => return Ok(()),
         }
     }
@@ -189,7 +201,13 @@ impl Tasks for RealTasks {
             self.shared.died(error.clone());
             error
         });
-        TaskHandle::new(id, Box::new(Control { name, bell, thread }))
+        let control = Control {
+            name,
+            bell,
+            shared: self.shared.clone(),
+            thread,
+        };
+        TaskHandle::new(id, Box::new(control))
     }
 
     fn wake(&self, id: TaskId) {
@@ -202,6 +220,7 @@ impl Tasks for RealTasks {
     }
 
     fn wait_until(&self, ready: &mut dyn FnMut() -> bool, deadline: Option<Mono>) -> Result<()> {
+        let mut gave_way = false;
         loop {
             let seen = {
                 let progress = guard(&self.shared.progress);
@@ -212,6 +231,12 @@ impl Tasks for RealTasks {
             };
             if ready() {
                 return Ok(());
+            }
+            // Once per call, or two waiters would wake each other for ever. It moves `seen` on too,
+            // so this waiter looks once more before it sleeps.
+            if !gave_way {
+                gave_way = true;
+                self.shared.bump();
             }
             let left = match deadline {
                 Some(deadline) => Some(left(&self.clock, deadline).ok_or(Error::Timeout)?),
@@ -244,6 +269,7 @@ impl Tasks for RealTasks {
 struct Control {
     name: &'static str,
     bell: Arc<Bell>,
+    shared: Arc<Shared>,
     /// The error when no thread could be started.
     thread: std::result::Result<JoinHandle<Result<()>>, Error>,
 }
@@ -256,6 +282,8 @@ impl TaskControl for Control {
     fn stop(self: Box<Self>) -> Result<()> {
         guard(&self.bell.rung).stop = true;
         self.bell.ring.notify_one();
+        // The task may be inside a wait for something the caller did just now.
+        self.shared.bump();
         let thread = self.thread?;
         if thread.thread().id() == std::thread::current().id() {
             // Called from inside the task: it ends after the step it is in.
