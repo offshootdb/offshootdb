@@ -373,7 +373,9 @@ dependencies = [
  "aws-lc-rs",
  "base",
  "clap",
+ "datagen",
  "duckdb",
+ "format",
  "parquet",
  "postgres",
  "rand_chacha",
@@ -381,6 +383,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "testkit",
  "toml",
 ]
 

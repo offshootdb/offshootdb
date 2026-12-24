@@ -1,7 +1,7 @@
 //! The named runs `bench` can start, and what a gate's verdict looks like.
 
-use crate::baseline;
 use crate::record::{Machine, RunRecord};
+use crate::{baseline, gate1};
 use base::Result;
 use std::path::PathBuf;
 
@@ -66,12 +66,26 @@ impl Verdict {
     }
 }
 
-pub const RUNS: &[RunDef] = &[RunDef {
-    name: "baseline",
-    about: "Every rival on seeded rows: load, size, scan and point reads",
-    run: baseline::run,
-    judge: None,
-}];
+pub const RUNS: &[RunDef] = &[
+    RunDef {
+        name: "baseline",
+        about: "Every rival on seeded rows: load, size, scan and point reads",
+        run: baseline::run,
+        judge: None,
+    },
+    RunDef {
+        name: gate1::RUN,
+        about: "Gate 1: size, decode speed and point reads of our format and the rivals",
+        run: gate1::run,
+        judge: Some(gate1::verdict::judge),
+    },
+    RunDef {
+        name: "gate1-questions",
+        about: "The open format questions of spec section 13",
+        run: gate1::questions::run,
+        judge: None,
+    },
+];
 
 pub fn find(name: &str) -> Option<&'static RunDef> {
     RUNS.iter().find(|run| run.name == name)
@@ -99,6 +113,15 @@ mod tests {
     fn baseline_is_there() {
         assert!(find("baseline").is_some());
         assert!(find("gate9").is_none());
+    }
+
+    #[test]
+    fn gate1_has_a_judge_and_its_questions_have_none() {
+        assert!(find("gate1").is_some_and(|run| run.judge.is_some()));
+        assert!(find("gate1-questions").is_some_and(|run| run.judge.is_none()));
+        let args = RunArgs::default();
+        let questions = find("gate1-questions").map(|run| (run.run)(&args));
+        assert_eq!(questions, Some(Err(base::Error::NotSupported("M04-S5"))));
     }
 
     #[test]
