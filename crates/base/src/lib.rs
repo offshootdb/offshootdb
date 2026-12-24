@@ -2,7 +2,7 @@
 //!
 //! Every other crate builds on this one (contracts A1).
 
-pub mod batch;
+          pub mod batch;
 pub mod bitmap;
 pub mod branding;
 pub mod budget;
