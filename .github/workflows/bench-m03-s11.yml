@@ -1,4 +1,4 @@
-# TEMPORARY, M03-S11: the four kernel benchmarks, scalar and AVX2, three times in one job on a
+# TEMPORARY, M03-S11: the delta benchmark, scalar and AVX2, three times in one job on a
 # hosted x86_64 machine, and first the loops of M03-S3 to compare the new plain ones with. The
 # numbers compare versions inside this job and nothing more. Removed before the slice's last commit.
 name: bench-m03-s11
@@ -46,14 +46,14 @@ jobs:
           BEFORE: 964b699
         run: |
           git checkout -q "$BEFORE"
-          for group in kernel_unpack kernel_delta kernel_filter kernel_keycmp; do
+          for group in kernel_delta; do
             cargo xtask bench "$group" --save before 2>&1 | tee -a "$RUNNER_TEMP/out/before.txt"
           done
           git checkout -q "$GITHUB_SHA"
-      - name: Three runs of the four benchmarks
+      - name: Three runs of the delta benchmark
         run: |
           for round in 1 2 3; do
-            for group in kernel_unpack kernel_delta kernel_filter kernel_keycmp; do
+            for group in kernel_delta; do
               cargo xtask bench "$group" 2>&1 | tee -a "$RUNNER_TEMP/out/round-$round.txt"
             done
           done
