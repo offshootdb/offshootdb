@@ -69,18 +69,18 @@ fn prices(rng: &mut TestRng) -> Vec<f64> {
         .collect()
 }
 
-/// Readings that drift from 20, each batch those of one sensor with 1 to 4 decimals.
+/// Readings that drift from 20, each rounded to 1, 2, 3 or 4 decimals. The number of decimals is
+/// drawn for every reading, so that it cannot fall in step with the batches the writer samples.
 fn readings(rng: &mut TestRng) -> Vec<f64> {
-    let mut values = Vec::with_capacity(ROWS);
-    for sensor in 0..ROWS / 1_024 {
-        let power = 10i64.pow(1 + sensor as u32 % 4);
-        let mut units = 20 * power;
-        for _ in 0..1_024 {
-            units += rng.below(21) as i64 - 10;
-            values.push(units as f64 / power as f64);
-        }
-    }
-    values
+    let mut units = 200_000i64;
+    (0..ROWS)
+        .map(|_| {
+            units += rng.below(201) as i64 - 100;
+            let decimals = 1 + rng.below(4) as u32;
+            let rounded = units / 10i64.pow(4 - decimals);
+            rounded as f64 / 10i64.pow(decimals) as f64
+        })
+        .collect()
 }
 
 /// Doubles below 1 that use all 53 bits.
