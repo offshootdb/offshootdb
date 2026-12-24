@@ -1,0 +1,76 @@
+# Every pull request and every push to main (contracts A9). It runs `cargo xtask check --all`,
+# the same command a slice runs.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push cancels the run of the older one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The version recorded in docs/decisions/M01-S1.md.
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runs after a merge only (docs/decisions/M01-S7.md).
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-26"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The check compares the lock files with the merge base of origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Rust, as rust-toolchain.toml says
+        run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ci-${{ matrix.os }}-
+      - name: cargo-deny
+        run: |
+          if [ "$(cargo deny --version 2>/dev/null)" != "cargo-deny $CARGO_DENY_VERSION" ]; then
+            cargo install --locked --force cargo-deny --version "$CARGO_DENY_VERSION"
+          fi
+      - name: Check
+        run: cargo xtask check --all
+      - name: Tests inside 64 MB
+        if: runner.os == 'Linux'
+        run: cargo xtask mem64 --all
+
+  # The one job branch protection asks for.
+  ci-ok:
+    needs: [check]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every other job passed
+        env:
+          CHECK: ${{ needs.check.result }}
+        run: test "$CHECK" = success
