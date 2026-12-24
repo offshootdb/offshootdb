@@ -61,6 +61,25 @@ mod wide {
         unsafe { vst1q_u64(to.as_mut_ptr(), values) }
     }
 
+    /// Both lanes of `x` shifted left by `by` bits, or right by `-by`, for `by` from -63 to 63.
+    #[cfg(not(miri))]
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn shift_lanes(x: uint64x2_t, by: i64) -> uint64x2_t {
+        vshlq_u64(x, vdupq_n_s64(by))
+    }
+
+    /// Miri cannot run that shift, so under it the lanes are shifted one at a time. The loads and
+    /// stores around it, which are what Miri is run for, are the same.
+    #[cfg(miri)]
+    #[target_feature(enable = "neon")]
+    fn shift_lanes(x: uint64x2_t, by: i64) -> uint64x2_t {
+        let mut lanes = [0; 2];
+        store(&mut lanes, x);
+        let [a, b] = lanes.map(|v: u64| if by < 0 { v >> -by } else { v << by });
+        vcombine_u64(vcreate_u64(a), vcreate_u64(b))
+    }
+
     #[target_feature(enable = "neon")]
     fn unpack<const W: usize>(reference: u64, packed: &[u8], out: &mut [u64; VALUES]) {
         if W == 0 {
@@ -88,22 +107,20 @@ mod wide {
         let first = R * W / 64;
         let shift = (R * W % 64) as i64;
         let mask = vdupq_n_u64(u64::MAX >> (64 - W));
-        // A shift by a negative count goes right.
-        let right = vdupq_n_s64(-shift);
         let (low, _) = words[first].as_chunks::<16>();
         let (slots, _) = out[R * 16..][..16].as_chunks_mut::<2>();
         let finish = |x| vaddq_u64(vandq_u64(x, mask), reference);
-        if shift as usize + W > 64 {
+        if shift + W as i64 > 64 {
             // The number goes on in the next word of its lane.
-            let left = vdupq_n_s64(64 - shift);
             let (high, _) = words[first + 1].as_chunks::<16>();
             for ((slot, low), high) in slots.iter_mut().zip(low).zip(high) {
-                let x = vorrq_u64(vshlq_u64(load(low), right), vshlq_u64(load(high), left));
-                store(slot, finish(x));
+                let low = shift_lanes(load(low), -shift);
+                let high = shift_lanes(load(high), 64 - shift);
+                store(slot, finish(vorrq_u64(low, high)));
             }
         } else {
             for (slot, low) in slots.iter_mut().zip(low) {
-                store(slot, finish(vshlq_u64(load(low), right)));
+                store(slot, finish(shift_lanes(load(low), -shift)));
             }
         }
     }
