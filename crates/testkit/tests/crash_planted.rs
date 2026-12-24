@@ -309,8 +309,9 @@ fn a_failed_sync_stops_every_write_until_a_reopen() {
         sync_error_rate: 0.1,
         ..Faults::none()
     };
-    // The first seed whose store opens and then loses a sync in an add.
-    let (sim, store, acked) = (1..)
+    // The first seed whose store opens and then loses a sync in an add. The search has an end:
+    // a store whose add never syncs must fail this test, not hang it.
+    let (sim, store, acked) = (1..=SEEDS)
         .find_map(|seed| {
             let sim = Sim::new(seed, faults);
             let store = CounterStore::open(&sim.env(), &budget(), Bug::None).ok()?;
@@ -323,7 +324,7 @@ fn a_failed_sync_stops_every_write_until_a_reopen() {
             }
             None
         })
-        .expect("a sync fails");
+        .expect("no add met a failed sync");
     assert!(matches!(store.add("a", 1), Err(Error::ReadOnly { .. })));
     assert!(matches!(store.compact(), Err(Error::ReadOnly { .. })));
     assert_eq!(store.get("a"), acked);
