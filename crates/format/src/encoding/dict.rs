@@ -313,7 +313,10 @@ fn expand_bytes(
     let at = shared_at(view);
     let table = match entries.encoding() {
         EncodingId::FSST => Some(fsst::table_of(&entries).map_err(|error| offset_by(error, at))?),
-        _ => None,
+        _ => {
+            plain::no_shared(&entries).map_err(|error| offset_by(error, at))?;
+            None
+        }
     };
     let stored = stored_entries(&entries, codes).map_err(|error| offset_by(error, at))?;
 
@@ -465,5 +468,60 @@ impl Encoding for Dictionary {
                 .decode_one(shared, code as u32)
                 .map_err(|error| offset_by(error, at)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Both ways of reading must refuse the same bytes.
+    #[test]
+    fn entries_of_plain_with_a_shared_part_are_refused_by_both_reads() {
+        let mut column = ColumnVector::new(ColumnType::Bytes);
+        column.push(&Value::Bytes(b"x"[..].into())).unwrap();
+        let mut plain = Vec::new();
+        by_id(EncodingId::PLAIN)
+            .unwrap()
+            .encode(&column, &mut plain)
+            .unwrap();
+        let batch = ColumnView::parse(&plain)
+            .unwrap()
+            .batch(0)
+            .unwrap()
+            .to_vec();
+
+        let dictionary = |entries: &[u8]| {
+            let mut out = Vec::new();
+            let mut builder =
+                ColumnBuilder::new(&mut out, EncodingId::DICTIONARY, &column).unwrap();
+            builder.set_shared(entries).unwrap();
+            write_packed(&[0u16], false, builder.batch()).unwrap();
+            builder.finish().unwrap();
+            out
+        };
+        let read = |data: &[u8]| {
+            let mut out = ColumnVector::new(ColumnType::Bytes);
+            (
+                Dictionary.decode_batch(data, 0, &mut out),
+                Dictionary.decode_one(data, 0),
+            )
+        };
+        let (batch_read, one) = read(&dictionary(&plain));
+        assert_eq!(
+            (batch_read, one),
+            (Ok(()), Ok(Value::Bytes(b"x"[..].into())))
+        );
+
+        let mut entries = Vec::new();
+        let mut builder = ColumnBuilder::new(&mut entries, EncodingId::PLAIN, &column).unwrap();
+        builder.set_shared(&[0]).unwrap();
+        builder.batch().extend_from_slice(&batch);
+        builder.finish().unwrap();
+        let (batch_read, one) = read(&dictionary(&entries));
+        assert!(matches!(one, Err(Error::Corrupt { .. })), "{one:?}");
+        assert!(
+            matches!(batch_read, Err(Error::Corrupt { .. })),
+            "{batch_read:?}"
+        );
     }
 }
