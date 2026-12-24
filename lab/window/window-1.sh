@@ -150,10 +150,17 @@ w1_latest_results() {
 
 # w1_count <rows expected> <command...>: writes the command and its answer, and compares.
 w1_count() {
-    local rows=$1 out=$LAB_EVIDENCE/by-hand.md count
+    local rows=$1 out=$LAB_EVIDENCE/by-hand.md count word line=""
     shift
     count=$("$@")
-    printf '\n```\n$ %s\n%s\n```\n' "$*" "$count" >>"$out"
+    # So that the command can be pasted into a shell. The queries hold no " $ ` or \.
+    for word in "$@"; do
+        case $word in
+            *' '*) line="$line \"$word\"" ;;
+            *) line="$line $word" ;;
+        esac
+    done
+    printf '\n```\n$ %s\n%s\n```\n' "${line# }" "$count" >>"$out"
     [ "$count" = "$rows" ] ||
         lab_die "a rival holds $count rows where the result names $rows: read $out"
 }
