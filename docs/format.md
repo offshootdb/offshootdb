@@ -29,7 +29,7 @@ data block        | open header 64 | body                              | tag 16,
 long value block  | open header 64 | body: chunk header 32, then data  | tag 16, sealed only |
 ```
 
-A data block holds rows of one table and one schema version, from any number of branches. Its long value blocks follow it directly. Blocks are packed without padding between them.
+A data block holds rows of one table and one schema version, from any number of branches. Its long value blocks follow it directly. Blocks are packed without padding between them. With encryption on, a writer puts the rows of one encryption domain only in a block (spec 6.6).
 
 The header fields that spec 6.5 asks for:
 
@@ -986,7 +986,7 @@ The default holds until the owner decides.
 | Question | Default | How to settle it |
 |---|---|---|
 | What is the largest single value? | 1 GiB, as PostgreSQL | Owner, at signing |
-| Is a trained zstd dictionary stored inside each block that uses it? | Yes, so a read never needs a second disk round for it | Owner, at signing; M04 measures sizes |
+| Is a trained zstd dictionary stored inside each block that uses it? | Yes, so a read never needs a second disk round for it | Owner, at signing |
 | Is a short last batch padded to 1,024? | Yes (spec 13) | M04-S5 measures the waste |
 | Up to which size does a value stay in the block? | 8 KB (spec 13). A writer setting, not a format rule | M04-S5 |
 | Is 64 KB the right block size? | 64 KB (spec 13). A writer setting | M04-S5 |
