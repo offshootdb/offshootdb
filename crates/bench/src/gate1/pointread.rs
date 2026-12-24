@@ -119,8 +119,9 @@ fn key_places(table: &OurTable) -> Vec<usize> {
     schema.key.iter().filter_map(|&id| place(id)).collect()
 }
 
-/// Times `read` for each key, from before it until the row is in a black box. That the row is the
-/// one of the key is checked after the clock has stopped.
+/// Times `read` for each key: the read until the row is in a black box, and then the freeing of
+/// the row, which a caller pays too. Between the two, with the clock stopped, the row is checked to
+/// be the one of the key.
 fn time(
     gathered: &mut Gathered,
     keys: &[Wanted],
@@ -131,9 +132,13 @@ fn time(
     for (block, key) in keys {
         let started = Instant::now();
         let row = black_box(read(*block, key)?);
-        let took = started.elapsed();
+        let reading = started.elapsed();
+        let right = is_row_of(&row, key, places);
+        let started = Instant::now();
+        drop(row);
+        let took = reading + started.elapsed();
         latencies.record(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
-        if !is_row_of(&row, key, places) {
+        if !right {
             let wrong = "a point read of our table did not give the row of its key";
             gathered.wrong_answer(wrong);
             return Err(Error::InvalidArgument(wrong.to_owned()));
