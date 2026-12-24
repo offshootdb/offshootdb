@@ -1,0 +1,64 @@
+# TEMPORARY, M03-S11: the four kernel benchmarks, scalar and AVX2, three times in one job on a
+# hosted x86_64 machine, and first the loops of M03-S3 to compare the new plain ones with. The
+# numbers compare versions inside this job and nothing more. Removed before the slice's last commit.
+name: bench-m03-s11
+
+on:
+  push:
+    branches: [m03-s11]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-m03-s11
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: The machine
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          lscpu | tee "$RUNNER_TEMP/out/machine.txt"
+          grep -o -m1 'avx2' /proc/cpuinfo
+      - name: The kernels tests, with the AVX2 versions
+        run: |
+          cargo test -p kernels 2>&1 | tee "$RUNNER_TEMP/out/tests.txt"
+          KERNELS=scalar cargo test -p kernels 2>&1 | tee "$RUNNER_TEMP/out/tests-scalar.txt"
+      - name: The loops of M03-S3, saved as "before"
+        env:
+          # The commit that added the benchmarks and left the loops as they were.
+          BEFORE: 964b699
+        run: |
+          git checkout -q "$BEFORE"
+          for group in kernel_unpack kernel_delta kernel_filter kernel_keycmp; do
+            cargo xtask bench "$group" --save before 2>&1 | tee -a "$RUNNER_TEMP/out/before.txt"
+          done
+          git checkout -q "$GITHUB_SHA"
+      - name: Three runs of the four benchmarks
+        run: |
+          for round in 1 2 3; do
+            for group in kernel_unpack kernel_delta kernel_filter kernel_keycmp; do
+              cargo xtask bench "$group" 2>&1 | tee -a "$RUNNER_TEMP/out/round-$round.txt"
+            done
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-m03-s11
+          path: ${{ runner.temp }}/out
