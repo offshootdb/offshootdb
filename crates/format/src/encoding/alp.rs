@@ -762,6 +762,24 @@ mod tests {
     }
 
     #[test]
+    fn integers_below_zero_stay_narrow() {
+        // The cents -512 to 511 around zero need 10 bits each, in lanes of 64 and of 32 bits.
+        // The packed reference reads the lanes as signed, so a range across zero is small.
+        // Some f32 cents are exceptions under every pair, which changes nothing about the width.
+        let cents = || (-512..512).map(f64::from);
+        let doubles = f64s(cents().map(|c| c / 100.0).collect());
+        let singles = ColumnVector {
+            data: ColumnData::F32(cents().map(|c| c as f32 / 100.0).collect()),
+            validity: None,
+        };
+        for (column, lane) in [(doubles, 64), (singles, 32)] {
+            let bytes = encoded(&column);
+            // The lane and the width of the packed integers.
+            assert_eq!(first_batch(&bytes)[HEADER..HEADER + 2], [lane, 10]);
+        }
+    }
+
+    #[test]
     fn a_sample_takes_values_evenly() {
         assert!(spread(0, 8).next().is_none());
         assert_eq!(spread(3, 8).collect::<Vec<_>>(), [0, 1, 2]);
