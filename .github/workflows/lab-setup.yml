@@ -1,0 +1,41 @@
+# The set-up of a lab machine, tried on x86_64 before a server is rented (contracts A12). The
+# hosted runner is a virtual machine, so this shows that the scripts run there, and measures
+# nothing. By hand only.
+name: lab-setup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-setup
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # `bash` turns on pipefail.
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up as a lab machine
+        run: |
+          cp lab/machine/this-machine.example.toml lab/machine/this-machine.toml
+          sudo lab/machine/setup.sh
+      - name: Rust
+        run: rustup toolchain install
+      - name: Release build of bench, without rivals
+        run: cargo build --release -p bench
+      - name: Tests of the window scripts
+        run: lab/window/tests/run.sh
