@@ -7,8 +7,8 @@
 use crate::block::{EncodingId, corrupt, round8};
 use crate::encoding::bitpack::{exact_length, parse_without_shared, rows_and_nulls};
 use crate::encoding::column::{
-    ColumnBuilder, ColumnView, StorageClass, batch_ranges, column_len, decode_or_clear, fill_nulls,
-    read_fixed, storage_value, write_fixed,
+    ColumnBuilder, StorageClass, batch_ranges, column_len, decode_or_clear, fill_nulls, read_fixed,
+    storage_value, write_fixed,
 };
 use crate::encoding::{Encoding, takes};
 use base::{ColumnVector, Error, Result, Value};
@@ -205,7 +205,7 @@ impl Encoding for RunLength {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view: ColumnView<'_> = parse_without_shared(data, EncodingId::RUN_LENGTH)?;
+        let view = parse_without_shared(data, EncodingId::RUN_LENGTH)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

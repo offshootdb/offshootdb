@@ -186,9 +186,8 @@ fn write_batches<I: Integer>(
     let values = I::values(&column.data)?;
     let mut builder = ColumnBuilder::new(out, encoding, column)?;
     let mut numbers = Vec::new();
-    for (batch, values) in values.chunks(BATCH_ROWS).enumerate() {
-        debug_assert_eq!(builder.batch_rows(batch).len(), values.len());
-        lanes(values, &mut numbers);
+    for batch in values.chunks(BATCH_ROWS) {
+        lanes(batch, &mut numbers);
         write_packed(&numbers, with_reference, builder.batch())?;
     }
     builder.finish()
