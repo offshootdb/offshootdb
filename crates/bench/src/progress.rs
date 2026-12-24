@@ -129,12 +129,15 @@ impl Progress {
     pub fn stops(args: &RunArgs, run: &str) -> Result<Vec<String>> {
         check_run_name(run)?;
         let git = git_state(&args.out_dir)?;
+        if git.dirty {
+            return Ok(Vec::new());
+        }
         let key = Key::new(run, &git.commit, args);
         let prefix = format!("{}-", key.id()?);
         let dir = run_dir(args, run);
         let mut notes = Vec::new();
         for name in file_names(&dir)? {
-            if git.dirty || !name.starts_with(&prefix) || !name.ends_with(".json") {
+            if !name.starts_with(&prefix) || !name.ends_with(".json") {
                 continue;
             }
             let Some(state) = read_state(&dir.join(name))? else {
