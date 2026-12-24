@@ -84,6 +84,25 @@ enum Singles {
     Sample,
 }
 
+/// The seeds of a plain run, as many as `cargo xtask check` gives every test. Each long list of
+/// cases is shared among them, so that all the seeds together cover it once.
+const SEEDS: u64 = 25;
+
+/// The cases of one seed: every 25th of the list, from the seed's place in it.
+fn share<T>(cases: Vec<T>, seed: u64) -> impl Iterator<Item = T> {
+    cases
+        .into_iter()
+        .skip((seed % SEEDS) as usize)
+        .step_by(SEEDS as usize)
+}
+
+/// Every encoding of `ids` with every type it takes.
+fn pairs(ids: &[EncodingId]) -> Vec<(EncodingId, ColumnType)> {
+    ids.iter()
+        .flat_map(|&id| types_of(id).into_iter().map(move |ty| (id, ty)))
+        .collect()
+}
+
 /// The types an encoding takes, without the decimals of encoding 4.
 fn types_of(id: EncodingId) -> Vec<ColumnType> {
     TYPES
@@ -388,32 +407,34 @@ fn round_trip(
 /// Every shape, size and share of nulls, for every type the encoding takes. Every row is read
 /// alone too up to 5,000 rows, a sample of the rows above that.
 fn every_column(id: EncodingId) {
-    for_each_seed(1, |seed| {
-        let mut rng = TestRng::new(seed);
-        for ty in types_of(id) {
-            for shape in SHAPES {
-                for rows in ROWS {
-                    for nulls in NULLS {
-                        let non_negative = id == EncodingId::BITPACKED;
-                        let input = column(&mut rng, ty, shape, rows, nulls, non_negative);
-                        let singles = if rows <= 5_000 {
-                            Singles::Every
-                        } else {
-                            Singles::Sample
-                        };
-                        round_trip(&mut rng, id, ty, &input, singles);
-                    }
-                }
+    let mut cases = Vec::new();
+    for ty in types_of(id) {
+        for shape in SHAPES {
+            for rows in ROWS {
+                cases.extend(NULLS.map(|nulls| (ty, shape, rows, nulls)));
             }
+        }
+    }
+    for_each_seed(SEEDS, |seed| {
+        let mut rng = TestRng::new(seed);
+        for (ty, shape, rows, nulls) in share(cases.clone(), seed) {
+            let non_negative = id == EncodingId::BITPACKED;
+            let input = column(&mut rng, ty, shape, rows, nulls, non_negative);
+            let singles = if rows <= 5_000 {
+                Singles::Every
+            } else {
+                Singles::Sample
+            };
+            round_trip(&mut rng, id, ty, &input, singles);
         }
     });
 }
 
 /// Every one of 65,536 rows alone, for one column of each type the encoding takes.
 fn every_row_of_long_columns(id: EncodingId) {
-    for_each_seed(1, |seed| {
+    for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
-        for ty in types_of(id) {
+        for ty in share(types_of(id), seed) {
             let input = suited(&mut rng, id, ty, 65_536, Nulls::Some);
             round_trip(&mut rng, id, ty, &input, Singles::Every);
         }
@@ -469,11 +490,11 @@ fn encoded(id: EncodingId, column: &ColumnVector) -> Vec<u8> {
 
 #[test]
 fn the_estimate_is_the_length_at_any_number_of_rows() {
-    for_each_seed(1, |seed| {
+    for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
         for id in ENCODINGS {
             let types = types_of(id);
-            for _ in 0..40 {
+            for _ in 0..4 {
                 let ty = *rng.pick(&types);
                 let rows = 1 + rng.below(5_000) as usize;
                 let nulls = *rng.pick(&NULLS);
@@ -538,32 +559,30 @@ fn read_all(id: EncodingId, bytes: &[u8], out: &mut ColumnVector, rows: &[u32]) 
 
 #[test]
 fn any_changed_byte_is_an_error_or_a_column() {
-    for_each_seed(1, |seed| {
+    for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
-        for id in ENCODINGS {
-            for ty in types_of(id) {
-                let mut out = ColumnVector::new(ty);
-                // Every bit of a short column, so that every field is changed.
-                let input = suited(&mut rng, id, ty, 70, Nulls::Some);
-                let mut bytes = encoded(id, &input);
-                for at in 0..bytes.len() {
-                    for bit in 0..8 {
-                        bytes[at] ^= 1 << bit;
-                        read_all(id, &bytes, &mut out, &[0, 35, 69]);
-                        bytes[at] ^= 1 << bit;
-                    }
+        for (id, ty) in share(pairs(&ENCODINGS), seed) {
+            let mut out = ColumnVector::new(ty);
+            // Every bit of a short column, so that every field is changed.
+            let input = suited(&mut rng, id, ty, 70, Nulls::Some);
+            let mut bytes = encoded(id, &input);
+            for at in 0..bytes.len() {
+                for bit in 0..8 {
+                    bytes[at] ^= 1 << bit;
+                    read_all(id, &bytes, &mut out, &[0, 35, 69]);
+                    bytes[at] ^= 1 << bit;
                 }
-                // Random bytes of a column of two batches.
-                let input = suited(&mut rng, id, ty, 1_100, Nulls::None);
-                let mut bytes = encoded(id, &input);
-                for _ in 0..300 {
-                    let at = rng.below(bytes.len() as u64) as usize;
-                    let change = 1 + rng.below(255) as u8;
-                    bytes[at] ^= change;
-                    let row = rng.below(1_101) as u32;
-                    read_all(id, &bytes, &mut out, &[row, 1_099]);
-                    bytes[at] ^= change;
-                }
+            }
+            // Random bytes of a column of two batches.
+            let input = suited(&mut rng, id, ty, 1_100, Nulls::None);
+            let mut bytes = encoded(id, &input);
+            for _ in 0..300 {
+                let at = rng.below(bytes.len() as u64) as usize;
+                let change = 1 + rng.below(255) as u8;
+                bytes[at] ^= change;
+                let row = rng.below(1_101) as u32;
+                read_all(id, &bytes, &mut out, &[row, 1_099]);
+                bytes[at] ^= change;
             }
         }
     });
@@ -592,38 +611,36 @@ fn pieces(bytes: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
 
 #[test]
 fn a_batch_of_another_length_is_corrupt() {
-    for_each_seed(1, |seed| {
+    for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
-        for id in ENCODINGS {
+        for (id, ty) in share(pairs(&ENCODINGS), seed) {
             let encoding = by_id(id).unwrap();
-            for ty in types_of(id) {
-                let mut input = suited(&mut rng, id, ty, 1_100, Nulls::Some);
-                // Row 1,050 is read alone below, and a null row is answered without its batch.
-                input.validity.as_mut().unwrap().set(1_050, true).unwrap();
-                let (shared, batches) = pieces(&encoded(id, &input));
-                let mut out = ColumnVector::new(ty);
-                for change in [-8isize, -2, -1, 1, 2, 8] {
-                    let mut changed = batches.clone();
-                    let length = changed[1].len().checked_add_signed(change);
-                    let Some(length) = length else { continue };
-                    changed[1].resize(length, 0);
-                    let bytes = rebuilt(id, &input, &shared, &changed);
-                    let what = format!("{id:?} {ty:?}, {change} bytes");
+            let mut input = suited(&mut rng, id, ty, 1_100, Nulls::Some);
+            // Row 1,050 is read alone below, and a null row is answered without its batch.
+            input.validity.as_mut().unwrap().set(1_050, true).unwrap();
+            let (shared, batches) = pieces(&encoded(id, &input));
+            let mut out = ColumnVector::new(ty);
+            for change in [-8isize, -2, -1, 1, 2, 8] {
+                let mut changed = batches.clone();
+                let length = changed[1].len().checked_add_signed(change);
+                let Some(length) = length else { continue };
+                changed[1].resize(length, 0);
+                let bytes = rebuilt(id, &input, &shared, &changed);
+                let what = format!("{id:?} {ty:?}, {change} bytes");
 
-                    // The batch before it still reads, the changed one does not.
-                    encoding.decode_batch(&bytes, 0, &mut out).unwrap();
-                    let batch = encoding
-                        .decode_batch(&bytes, 1, &mut out)
-                        .map(|()| Value::Null);
-                    let one = encoding.decode_one(&bytes, 1_050);
-                    for (read, result) in [("batch", batch), ("one", one)] {
-                        let Err(Error::Corrupt { offset, .. }) = result else {
-                            panic!("{what}, {read}: {result:?}");
-                        };
-                        assert!(offset <= bytes.len() as u64, "{what}: offset {offset}");
-                    }
-                    assert!(out.is_empty(), "{what}");
+                // The batch before it still reads, the changed one does not.
+                encoding.decode_batch(&bytes, 0, &mut out).unwrap();
+                let batch = encoding
+                    .decode_batch(&bytes, 1, &mut out)
+                    .map(|()| Value::Null);
+                let one = encoding.decode_one(&bytes, 1_050);
+                for (read, result) in [("batch", batch), ("one", one)] {
+                    let Err(Error::Corrupt { offset, .. }) = result else {
+                        panic!("{what}, {read}: {result:?}");
+                    };
+                    assert!(offset <= bytes.len() as u64, "{what}: offset {offset}");
                 }
+                assert!(out.is_empty(), "{what}");
             }
         }
     });
@@ -714,25 +731,24 @@ fn any_batch(rng: &mut TestRng, id: EncodingId, class: StorageClass) -> Vec<u8> 
 
 #[test]
 fn any_batch_in_a_good_frame_is_an_error_or_a_column() {
-    for_each_seed(1, |seed| {
+    for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
         let mut read = 0;
-        for id in ENCODINGS.into_iter().skip(1) {
-            for ty in types_of(id) {
-                let class = StorageClass::of_type(ty).unwrap();
-                let input = suited(&mut rng, id, ty, 70, Nulls::None);
-                let mut out = ColumnVector::new(ty);
-                for _ in 0..200 {
-                    let batch = any_batch(&mut rng, id, class);
-                    let bytes = rebuilt(id, &input, &[], &[batch]);
-                    read_all(id, &bytes, &mut out, &[0, 33, 69]);
-                    let encoding = by_id(id).unwrap();
-                    read += usize::from(encoding.decode_batch(&bytes, 0, &mut out).is_ok());
-                }
+        // Constant has no batch content.
+        for (id, ty) in pairs(&ENCODINGS[1..]) {
+            let class = StorageClass::of_type(ty).unwrap();
+            let input = suited(&mut rng, id, ty, 70, Nulls::None);
+            let mut out = ColumnVector::new(ty);
+            for _ in 0..8 {
+                let batch = any_batch(&mut rng, id, class);
+                let bytes = rebuilt(id, &input, &[], &[batch]);
+                read_all(id, &bytes, &mut out, &[0, 33, 69]);
+                let encoding = by_id(id).unwrap();
+                read += usize::from(encoding.decode_batch(&bytes, 0, &mut out).is_ok());
             }
         }
         // The shapes are good often enough to reach past the first checks.
-        assert!(read > 1_000, "only {read} batches could be read");
+        assert!(read > 40, "only {read} batches could be read");
     });
 }
 
