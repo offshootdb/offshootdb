@@ -79,6 +79,7 @@ macro_rules! with_integer {
         }
     };
 }
+pub(crate) use with_integer;
 
 /// The rows and nulls of a sample that column data can hold, for an estimate: `None` for no
 /// rows, more than a column holds, or a validity of another length.
