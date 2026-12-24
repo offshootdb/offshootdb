@@ -195,9 +195,19 @@ mod tests {
         bytes
     }
 
+    /// Every width, or under Miri, which interprets each of the million steps, the ones where
+    /// the handling of a word changes.
+    fn widths<L: Lane>() -> Vec<u8> {
+        if cfg!(miri) {
+            vec![0, 1, 7, L::BITS - 1, L::BITS]
+        } else {
+            (0..=L::BITS).collect()
+        }
+    }
+
     fn every_width<L: Lane>() {
         let mask = |width: u8| u64::MAX.checked_shr(64 - u32::from(width)).unwrap_or(0);
-        for width in 0..=L::BITS {
+        for width in widths::<L>() {
             let values = numbers::<L>(u64::from(width));
             let mut packed = vec![0xAA; packed_bytes(width) + 3];
             pack(width, &values, &mut packed).unwrap();
