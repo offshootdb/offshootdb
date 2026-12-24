@@ -1,0 +1,67 @@
+# OpenAssistant conversations: the messages of the message trees.
+# user_id and the review and label columns are left out: nothing about a person
+# is needed. The messages may hold personal remarks, so none is ever committed
+# or quoted.
+# The files hold ids and dates as text; the loader parses them.
+name = "oasst1"
+kind = "text"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/datasets/OpenAssistant/oasst1"
+approved_by = "het-dave"
+approved_on = "2026-12-24"
+rows = 88838
+key = ["message_tree_id", "created_date", "message_id"]
+
+[[files]]
+url = "https://huggingface.co/datasets/OpenAssistant/oasst1/resolve/fdf72ae0827c1cda404aff25b6603abec9e3399b/data/train-00000-of-00001-b42a775f407cee45.parquet"
+file = "train-00000-of-00001-b42a775f407cee45.parquet"
+sha256 = "bbfadf5ed1278ba2208c837fdcad865adf65f5df55d80abadab2745db13fcb5e"
+bytes = 39516251
+
+[[files]]
+url = "https://huggingface.co/datasets/OpenAssistant/oasst1/resolve/fdf72ae0827c1cda404aff25b6603abec9e3399b/data/validation-00000-of-00001-134b8fd0c89408b6.parquet"
+file = "validation-00000-of-00001-134b8fd0c89408b6.parquet"
+sha256 = "24002597bb13a7edd42d92f773762f25e285f72c31a70449393d0ded1dc7b416"
+bytes = 2080179
+
+[[columns]]
+source = "message_tree_id"
+name = "message_tree_id"
+type = "uuid"
+nullable = false
+
+[[columns]]
+source = "created_date"
+name = "created_date"
+type = "timestamptz"
+nullable = false
+
+[[columns]]
+source = "message_id"
+name = "message_id"
+type = "uuid"
+nullable = false
+
+[[columns]]
+source = "parent_id"
+name = "parent_id"
+type = "uuid"
+nullable = true
+
+[[columns]]
+source = "role"
+name = "role"
+type = "text"
+nullable = false
+
+[[columns]]
+source = "lang"
+name = "lang"
+type = "text"
+nullable = false
+
+[[columns]]
+source = "text"
+name = "text"
+type = "text"
+nullable = false
