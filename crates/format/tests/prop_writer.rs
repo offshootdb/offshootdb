@@ -560,12 +560,95 @@ fn seed_11_finds_the_rows_that_fit_below_a_jump() {
     assert_eq!(check_sizes(&schema, &rows, &blocks, spec), 1);
 }
 
+/// Generated rows can move the size of a block by more than the 10% between the bounds with one
+/// row more: a dictionary goes over 4,096 entries, or a column stops being constant. So only the
+/// upper bound holds for them.
+#[test]
+fn no_block_of_generated_rows_is_over_105_percent_of_the_target() {
+    let _shared = shared();
+    for_each_seed(SEEDS, |seed| {
+        let (_, _, spec, blocks) = blocks_of_seed(seed);
+        for (number, block) in blocks.iter().enumerate() {
+            let (rows, len) = (block.stats.rows, block.stats.block_len);
+            assert!(
+                rows == 1 || u64::from(len) * 100 <= u64::from(spec.target_bytes) * 105,
+                "block {number} of {}, {rows} rows: {len} bytes for a target of {}",
+                blocks.len(),
+                spec.target_bytes
+            );
+        }
+    });
+}
+
+/// Rows whose block grows evenly with their number, in blocks: a key, and values that no
+/// encoding shortens much, so that every row adds about the same bytes. The seed picks the
+/// target, as for generated rows.
+fn even_blocks_of_seed(seed: u64) -> (TableSchema, Vec<Row>, BlockSpec, Vec<EncodedBlock>) {
+    let mut rng = TestRng::new(seed);
+    let target = [16 * KIB, 64 * KIB, 256 * KIB][(seed % 3) as usize];
+    let count = [6_000, 12_000, 30_000][(seed % 3) as usize];
+    let types = [
+        ColumnType::I64,
+        ColumnType::Uuid,
+        ColumnType::Bytes,
+        ColumnType::Text,
+    ];
+    let mut schema = pair(*rng.pick(&types));
+    for id in 3..3 + rng.below(5) as u32 {
+        let mut column = schema.columns[1].clone();
+        column.id = ColumnId(id);
+        column.ty = *rng.pick(&types);
+        column.nullable = rng.chance(0.5);
+        schema.columns.push(column);
+    }
+    schema.key_desc = vec![rng.chance(0.5)];
+    let mut rows: Vec<Row> = (0..count)
+        .map(|at| {
+            let mut values = vec![Value::I64(at)];
+            for column in &schema.columns[1..] {
+                let null = column.nullable && rng.chance(0.1);
+                let len = rng.below(48) as usize;
+                values.push(match column.ty {
+                    _ if null => Value::Null,
+                    ColumnType::I64 => Value::I64(rng.next_u64().cast_signed()),
+                    ColumnType::Uuid => {
+                        let mut uuid = [0; 16];
+                        uuid.copy_from_slice(&rng.bytes(16));
+                        Value::Uuid(uuid)
+                    }
+                    ColumnType::Bytes => Value::Bytes(rng.bytes(len).into()),
+                    _ => {
+                        let letters: String = (0..len)
+                            .map(|_| (b'!' + rng.below(94) as u8) as char)
+                            .collect();
+                        text(letters)
+                    }
+                });
+            }
+            let meta = RowMeta {
+                branch: BranchId(rng.below(3) as u32),
+                seq: Seq(at as u64 * 8 + rng.below(8)),
+                op: if rng.chance(0.1) {
+                    RowOp::Delete
+                } else {
+                    RowOp::Put
+                },
+            };
+            Row { meta, values }
+        })
+        .collect();
+    sort(&schema, &mut rows);
+    let spec = spec(target, Temperature::Hot, 8_192);
+    let blocks = blocks_of(&schema, spec, &rows, None);
+    (schema, rows, spec, blocks)
+}
+
 #[test]
 fn every_block_but_the_last_is_within_5_percent_of_the_target() {
     let _shared = shared();
     let held = Cell::new(0);
     for_each_seed(SEEDS, |seed| {
-        let (schema, rows, spec, blocks) = blocks_of_seed(seed);
+        let (schema, rows, spec, blocks) = even_blocks_of_seed(seed);
         held.set(held.get() + check_sizes(&schema, &rows, &blocks, spec));
     });
     if testkit::seeds(SEEDS).len() >= SEEDS as usize {
@@ -1319,6 +1402,14 @@ fn memory_bytes_bounds_what_finish_takes() {
     cases.push((
         "short texts",
         text_case(pairs(2_000, |at| text(format!("item {at}")))),
+    ));
+    // A value in every 16th row: the sample that the picker takes is most of the column.
+    cases.push((
+        "sparse texts",
+        text_case(pairs(60_000, |at| match at % 16 {
+            0 => text(sentence(&mut rng, 20)),
+            _ => Value::Null,
+        })),
     ));
     cases.push((
         "vectors",

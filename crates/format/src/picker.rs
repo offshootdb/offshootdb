@@ -13,7 +13,8 @@ use std::ops::Range;
 
 /// Columns of up to this many rows are their own sample.
 const WHOLE_ROWS: usize = 2048;
-/// The fewest rows of a sample of a longer column.
+/// The fewest rows of a sample of a longer column, and the values that a sample of a column with
+/// nulls aims to hold.
 const SAMPLE_ROWS: usize = 1024;
 /// The neighbouring rows of one run of a sample, so that runs, deltas and repeats show.
 const RUN_ROWS: usize = 128;
@@ -96,22 +97,38 @@ fn decode_rank(id: EncodingId) -> usize {
         .unwrap_or(DECODE_ORDER.len())
 }
 
-/// The first rows of the runs of a sample of `rows` rows, spread evenly from the first row to the
-/// last. `None` when the column is its own sample.
-fn run_starts(rows: usize) -> Option<impl Iterator<Item = usize>> {
+/// The first rows of the runs of a sample of a column of `rows` rows, `values` of them not null,
+/// spread evenly from the first row to the last. `None` when the column is its own sample.
+///
+/// The runs hold 1% of the rows and at least 1,024, and enough rows that about 1,024 of them
+/// hold a value: on a handful of values, an encoding that stores a table of its own, as FSST
+/// does, estimates far worse than it does on the column.
+fn run_starts(rows: usize, values: usize) -> Option<impl Iterator<Item = usize>> {
     if rows <= WHOLE_ROWS {
         return None;
     }
-    let runs = rows.div_ceil(100).max(SAMPLE_ROWS).div_ceil(RUN_ROWS);
-    // A column over 2,048 rows has more rows than the runs, so the runs do not meet.
+    // The rows that hold 1,024 values at the column's share of them. A column of nulls has none
+    // to hold.
+    let for_values = match values {
+        0 => 0,
+        _ => rows.saturating_mul(SAMPLE_ROWS).div_ceil(values),
+    };
+    let wanted = rows.div_ceil(100).max(SAMPLE_ROWS).max(for_values);
+    let runs = wanted.div_ceil(RUN_ROWS);
+    // Runs that would cover the column would meet: the column is then its own sample.
+    if runs.saturating_mul(RUN_ROWS) >= rows {
+        return None;
+    }
     let last = rows.saturating_sub(RUN_ROWS);
     let between = runs.saturating_sub(1).max(1);
     Some((0..runs).map(move |run| (run as u128 * last as u128 / between as u128) as usize))
 }
 
-/// The rows of the sample, as a column: 1% of the column's rows, at least 1,024.
+/// The rows of the sample, as a column.
 fn sample(column: &ColumnVector) -> Result<Cow<'_, ColumnVector>> {
-    let Some(starts) = run_starts(column.len()) else {
+    let rows = column.len();
+    let values = column.validity.as_ref().map_or(rows, Bitmap::count_present);
+    let Some(starts) = run_starts(rows, values) else {
         return Ok(Cow::Borrowed(column));
     };
     let runs: Vec<Range<usize>> = starts.map(|start| start..start + RUN_ROWS).collect();
@@ -219,10 +236,10 @@ mod tests {
     #[test]
     fn up_to_2_048_rows_are_their_own_sample() {
         for rows in [1, 1_024, 2_048] {
-            assert!(run_starts(rows).is_none(), "{rows}");
+            assert!(run_starts(rows, rows).is_none(), "{rows}");
         }
         for rows in [2_049, 65_536, 300_050, 1_000_000] {
-            let starts: Vec<usize> = run_starts(rows).unwrap().collect();
+            let starts: Vec<usize> = run_starts(rows, rows).unwrap().collect();
             let sampled = starts.len() * RUN_ROWS;
             let wanted = rows.div_ceil(100).max(SAMPLE_ROWS);
             assert!(sampled >= wanted && sampled < wanted + RUN_ROWS, "{rows}");
@@ -250,11 +267,41 @@ mod tests {
             column.push(&value).unwrap();
         }
         let taken = sample(&column).unwrap();
-        assert_eq!(taken.len(), SAMPLE_ROWS);
-        let starts = run_starts(5_000).unwrap();
+        // 4,285 rows hold a value, so it takes 1,195 rows to hold 1,024, in runs of 128.
+        assert_eq!(taken.len(), 1_280);
+        let starts = run_starts(5_000, 4_285).unwrap();
         for (place, row) in starts.flat_map(|s| s..s + RUN_ROWS).enumerate() {
             assert_eq!(taken.get(place).unwrap(), column.get(row).unwrap(), "{row}");
         }
+    }
+
+    #[test]
+    fn a_sparse_column_is_sampled_until_about_1_024_rows_hold_a_value() {
+        // A column of `rows` rows with a value in every `step`th.
+        let sparse = |rows: usize, step: usize| {
+            let mut column = ColumnVector::new(ColumnType::I64);
+            for row in 0..rows {
+                let value = match row % step {
+                    0 => Value::I64(row as i64),
+                    _ => Value::Null,
+                };
+                column.push(&value).unwrap();
+            }
+            column
+        };
+        let held = |column: &ColumnVector| {
+            let taken = sample(column).unwrap();
+            let values = taken.validity.as_ref().unwrap().count_present();
+            (taken.len(), values)
+        };
+        // One in 16: 16,384 rows hold 1,024 values.
+        assert_eq!(held(&sparse(20_000, 16)), (16_384, 1_024));
+        // Under 1,024 values in all: every one of them.
+        assert_eq!(held(&sparse(20_000, 100)), (20_000, 200));
+        // Nothing but nulls: there is no value to look for.
+        let mut nulls = ColumnVector::new(ColumnType::I64);
+        (0..20_000).for_each(|_| nulls.push(&Value::Null).unwrap());
+        assert_eq!(held(&nulls), (1_024, 0));
     }
 
     #[test]
