@@ -548,15 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn gate1_returns_not_supported_and_writes_no_result() {
-        let lab = Lab::new("stub");
-        let def = crate::runs::find(RUN).unwrap();
-        let result = (def.run)(&lab.args());
-        assert_eq!(result, Err(Error::NotSupported("M04-S4")));
-        assert!(!lab.dir.join("lab/results").exists());
-    }
-
-    #[test]
     fn an_approved_manifest_is_opened_before_anything_is_measured() {
         let lab = Lab::new("manifest");
         let manifest = "\

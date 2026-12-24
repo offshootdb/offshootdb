@@ -16,7 +16,7 @@ use super::{DatasetRun, Gathered, decode};
 use crate::baseline::Open;
 use crate::record::SystemInfo;
 use crate::report::OURS;
-use crate::rivals::RivalOpts;
+use crate::rivals::{self, RivalOpts};
 use base::{ColumnId, Error, Result};
 use datagen::Kind;
 use datagen::fingerprint::Fingerprint;
@@ -40,8 +40,16 @@ pub struct Rivals<'a> {
 }
 
 /// Sizes one dataset in every system.
-pub fn measure(_run: &DatasetRun<'_>, _gathered: &mut Gathered) -> Result<()> {
-    Err(Error::NotSupported("M04-S4"))
+pub fn measure(run: &DatasetRun<'_>, gathered: &mut Gathered) -> Result<()> {
+    // This is the first measurement of a run: a build that cannot compare speeds stops here, and
+    // not hours later.
+    decode::equal_instructions()?;
+    let every = Rivals {
+        names: rivals::ALL,
+        profiles: &rivals::profiles,
+        open: &rivals::open,
+    };
+    measure_with(run, gathered, &every)
 }
 
 /// [`measure`] with the systems given, and without asking how the program was built.
