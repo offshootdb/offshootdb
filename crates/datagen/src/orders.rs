@@ -15,7 +15,7 @@ use base::{
 };
 use std::sync::Arc;
 
-/// Rows in 1 MiB of raw data, measured on seeds 1 to 3 at 146.8 bytes a row.
+/// Rows in 1 MiB of raw data, measured on seeds 1 to 3 at 146.9 bytes a row.
 const ROWS_PER_MIB: u64 = 7_140;
 
 /// `order_id` rises by 1 to this much from one order to the next.
