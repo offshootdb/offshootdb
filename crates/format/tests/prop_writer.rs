@@ -13,8 +13,8 @@ use base::{
 use format::block::{
     BlockSpec, EncodedBlock, EncodingId, Opener, RowBatch, RowMeta, RowOp, Sealer, Temperature,
 };
-use format::encoding::by_id;
 use format::encoding::column::StorageClass;
+use format::encoding::{by_id, candidates};
 use format::header::{BlockHeader, open_block};
 use format::longvalue::{decode_long, long_table_len, read_long_table};
 use format::stats::column_stats;
@@ -561,6 +561,23 @@ fn seed_11_finds_the_rows_that_fit_below_a_jump() {
 }
 
 #[test]
+fn every_block_but_the_last_is_within_5_percent_of_the_target() {
+    let _shared = shared();
+    let held = Cell::new(0);
+    for_each_seed(SEEDS, |seed| {
+        let (schema, rows, spec, blocks) = blocks_of_seed(seed);
+        held.set(held.get() + check_sizes(&schema, &rows, &blocks, spec));
+    });
+    if testkit::seeds(SEEDS).len() >= SEEDS as usize {
+        assert!(
+            held.get() >= 40,
+            "only {} blocks were held to the rule",
+            held.get()
+        );
+    }
+}
+
+#[test]
 fn equal_input_gives_equal_bytes_and_a_hot_block_has_no_zstd() {
     let _shared = shared();
     let zstd = [EncodingId::ZSTD, EncodingId::ZSTD_DICT];
@@ -595,6 +612,8 @@ fn equal_input_gives_equal_bytes_and_a_hot_block_has_no_zstd() {
         assert!(cold_zstd.get() > 0, "no cold block used zstd");
     }
 }
+
+// The picks.
 
 /// A table of a key and one value column.
 fn pair(ty: ColumnType) -> TableSchema {
@@ -641,6 +660,140 @@ const WORDS: [&str; 16] = [
 fn sentence(rng: &mut TestRng, words: u64) -> String {
     let words: Vec<&str> = (0..words).map(|_| *rng.pick(&WORDS)).collect();
     words.join(" ")
+}
+
+/// Twenty shapes of a column of 20,000 rows.
+fn shapes() -> Vec<(&'static str, ColumnType, Vec<Row>)> {
+    const ROWS: usize = 20_000;
+    let rng = &mut TestRng::new(0x5EED);
+    let decimal = ColumnType::Decimal {
+        precision: 38,
+        scale: 2,
+    };
+    let mut shapes: Vec<(&'static str, ColumnType, Vec<Row>)> = Vec::new();
+    let mut add = |name, ty, value: &mut dyn FnMut(usize) -> Value| {
+        shapes.push((name, ty, pairs(ROWS, value)));
+    };
+    use ColumnType as T;
+    add("i64 constant", T::I64, &mut |_| Value::I64(42));
+    add("i64 rising", T::I64, &mut |at| {
+        Value::I64(1_000_000 + at as i64)
+    });
+    add("i64 random", T::I64, &mut |_| {
+        Value::I64(rng.next_u64().cast_signed())
+    });
+    add("i64 small range", T::I64, &mut |_| {
+        Value::I64(5_000 + rng.below(1_000) as i64)
+    });
+    let mut time = 1_700_000_000_000_000;
+    add("timestamps with gaps", T::Timestamp, &mut |_| {
+        time += rng.below(2_000_000) as i64;
+        Value::Timestamp(time)
+    });
+    add("i32 runs", T::I32, &mut |at| {
+        Value::I32((at / 500) as i32 * 7919)
+    });
+    let few: Vec<i64> = (0..5).map(|_| rng.next_u64().cast_signed()).collect();
+    add("i64 of 5 values", T::I64, &mut |_| {
+        Value::I64(*rng.pick(&few))
+    });
+    add("i32 with outliers", T::I32, &mut |_| {
+        let value = if rng.chance(0.01) {
+            rng.next_u64() as i32
+        } else {
+            rng.below(100) as i32
+        };
+        Value::I32(value)
+    });
+    add("i16 half null", T::I16, &mut |at| {
+        if at % 2 == 0 {
+            Value::Null
+        } else {
+            Value::I16(rng.below(10) as i16)
+        }
+    });
+    add("bool random", T::Bool, &mut |_| {
+        Value::Bool(rng.chance(0.5))
+    });
+    add("bool nearly all true", T::Bool, &mut |at| {
+        Value::Bool(at % 4_999 != 0)
+    });
+    add("f64 cents", T::F64, &mut |_| {
+        Value::F64(rng.below(1_000_000) as f64 / 100.0)
+    });
+    add("f64 random bits", T::F64, &mut |_| {
+        Value::F64(f64::from_bits(rng.next_u64()))
+    });
+    add("f32 of 16 values", T::F32, &mut |_| {
+        Value::F32(rng.below(16) as f32 * 0.25)
+    });
+    add("decimal prices", decimal, &mut |_| {
+        Value::Decimal(i128::from(rng.below(10_000_000)))
+    });
+    add("text of 8 values", T::Text, &mut |_| {
+        text(WORDS[rng.below(8) as usize])
+    });
+    add("text sentences", T::Text, &mut |_| {
+        let words = 3 + rng.below(12);
+        text(sentence(rng, words))
+    });
+    add("text ids, mostly null", T::Text, &mut |at| {
+        if at % 16 == 0 {
+            text(format!("user-{at:08}"))
+        } else {
+            Value::Null
+        }
+    });
+    add("bytes random", T::Bytes, &mut |_| {
+        let len = rng.below(48) as usize;
+        Value::Bytes(rng.bytes(len).into())
+    });
+    add("uuid random", T::Uuid, &mut |_| {
+        let mut uuid = [0; 16];
+        uuid.copy_from_slice(&rng.bytes(16));
+        Value::Uuid(uuid)
+    });
+    shapes
+}
+
+#[test]
+fn the_kept_encoding_is_within_5_percent_of_the_best_on_20_shapes() {
+    let _shared = shared();
+    let shapes = shapes();
+    assert_eq!(shapes.len(), 20);
+    let mut worse = Vec::new();
+    for (name, ty, rows) in shapes {
+        let schema = pair(ty);
+        let class = StorageClass::of_type(ty).unwrap();
+        for temperature in [Temperature::Hot, Temperature::Cold] {
+            // All rows in one block, so that the candidates have the same column to encode.
+            let mut writer =
+                BlockWriter::new(Arc::new(schema.clone()), spec(1 << 20, temperature, 8_192));
+            writer.push(&row_batch(&schema, &rows)).unwrap();
+            let block = writer.finish(None).unwrap();
+            assert_eq!(block.stats.rows as usize, rows.len(), "{name}");
+            let kept = block.stats.columns[4].stored_bytes as usize;
+
+            let column = row_batch(&schema, &rows).batch.columns.remove(1);
+            let (best, id) = candidates(class, temperature)
+                .iter()
+                .filter_map(|&id| {
+                    let mut data = Vec::new();
+                    by_id(id).unwrap().encode(&column, &mut data).ok()?;
+                    Some((data.len(), id))
+                })
+                .min_by_key(|&(len, _)| len)
+                .unwrap();
+            if kept * 100 > best * 105 {
+                let used = block.stats.columns[4].encoding;
+                worse.push(format!(
+                    "{name}, {temperature:?}: encoding {} takes {kept}, encoding {} {best}",
+                    used.0, id.0
+                ));
+            }
+        }
+    }
+    assert!(worse.is_empty(), "{worse:#?}");
 }
 
 // The cases of their own.
