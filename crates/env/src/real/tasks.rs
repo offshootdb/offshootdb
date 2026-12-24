@@ -158,16 +158,16 @@ fn run(
     let outcome = catch_unwind(AssertUnwindSafe(|| steps(task, bell, shared, clock)));
     let (result, panic) = match outcome {
         Ok(result) => (result, None),
-        Err(panic) => {
-            let error = died_of_panic(name);
-            shared.died(error.clone());
-            (Err(error), Some(panic))
-        }
+        Err(panic) => (Err(died_of_panic(name)), Some(panic)),
     };
     bell.done.store(true, Ordering::Release);
     guard(&shared.live).remove(&id);
-    // The end of a task is progress too: a waiter may be waiting for it.
-    shared.bump();
+    // The end of a task is progress too: a waiter may be waiting for it. It comes after `done`, so
+    // that a waiter which hears of a panic finds the task done.
+    match (&result, &panic) {
+        (Err(error), Some(_)) => shared.died(error.clone()),
+        _ => shared.bump(),
+    }
     drop(panic);
     result
 }
