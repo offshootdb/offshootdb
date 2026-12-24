@@ -429,8 +429,9 @@ fn the_program_lists_runs_and_starts_none_past_a_finding() {
     exits(&lab, &["run", "baseline"], 1, "missing field");
     let facts = serde_json::to_string(&lab.args.machine).unwrap();
     lab.write("lab/machine/facts.json", &facts);
-    // Everything is there, and the run itself is not built yet.
-    exits(&lab, &["run", "baseline"], 1, "M02-S6");
+    // Everything is there, and without the rivals there is nothing to measure.
+    #[cfg(not(feature = "rivals"))]
+    exits(&lab, &["run", "baseline"], 1, "bench feature rivals");
 
     Progress::finding(&lab.args, "baseline", "a killed server").unwrap();
     exits(&lab, &["run", "baseline"], 1, "a finding is recorded");
