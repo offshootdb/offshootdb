@@ -809,6 +809,11 @@ dependencies = [
 [[package]]
 name = "datagen"
 version = "0.1.0"
+dependencies = [
+ "base",
+ "rand_chacha",
+ "testkit",
+]
 
 [[package]]
 name = "digest"
