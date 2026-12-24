@@ -288,7 +288,7 @@ impl<'a> BlockReader<'a> {
 }
 pub trait LongValues { fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()>; }
 pub fn open_kind<'a>(bytes: &'a [u8], kinds: &[u8], opener: Option<&dyn Opener>, scratch: &'a mut Vec<u8>) -> Result<OpenBlock<'a>>;   // same checks for the engine's own page kinds (M05-S3)
-pub fn frame_block(kind: u8, body: &[u8], sealer: Option<&dyn Sealer>) -> Result<Vec<u8>>;
+pub fn frame_block(kind: u8, temperature: Temperature, header_len: u32, body: &[u8], sealer: Option<&dyn Sealer>) -> Result<Vec<u8>>;
 pub trait Encoding: Send + Sync {
     fn id(&self) -> EncodingId; fn name(&self) -> &'static str;
     fn estimate(&self, sample: &ColumnVector) -> Option<usize>;           // None: does not apply
