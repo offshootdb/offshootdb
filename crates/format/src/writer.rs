@@ -206,8 +206,7 @@ impl BlockWriter {
         }
         let long = usize::try_from(between(&self.long, rows)).unwrap_or(usize::MAX);
         let raw = usize::try_from(between(&self.raw, rows)).unwrap_or(usize::MAX);
-        let zstd = self.spec.temperature == Temperature::Cold
-            && self.columns.iter().any(|c| c.class == StorageClass::Bytes);
+        let zstd = self.spec.temperature == Temperature::Cold;
         [
             (raw.saturating_sub(long)).saturating_mul(PER_VALUE_BYTE),
             long.saturating_mul(PER_LONG_BYTE),
@@ -1047,6 +1046,8 @@ fn padding_bytes(data: &[u8]) -> Result<u64> {
         EncodingId::DICTIONARY => {
             padded::<u16>(batch, false, rows)?.0 + padding_bytes(view.shared())?
         }
+        // The codes hold no padding, and entries that are not squeezed have packed lengths.
+        EncodingId::SQUEEZED_DICT => padding_bytes(view.shared())?,
         EncodingId::BITPACKED => own(batch, false)?.0,
         // An i128 has its reference in front and its differences in 64 bits.
         EncodingId::FRAME if view.class() == StorageClass::I128 => {

@@ -87,6 +87,9 @@ impl EncodingId {
     pub const ALP: EncodingId = EncodingId(12);
     pub const ALP_RD: EncodingId = EncodingId(13);
     pub const RAW: EncodingId = EncodingId(14);
+    pub const SQUEEZED: EncodingId = EncodingId(15);
+    pub const SQUEEZED_DICT: EncodingId = EncodingId(16);
+    pub const SQUEEZED_TEXT: EncodingId = EncodingId(17);
 }
 
 /// What a row version does to its key.

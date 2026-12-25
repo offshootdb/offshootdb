@@ -2,6 +2,9 @@
 //! blocks. A batch is the packed lengths, the length of the values together and one zstd frame
 //! (RFC 8878) of the values. In this module the crate `zstd` is `::zstd`.
 //!
+//! Encoding 17 is encoding 10 with its lengths in a squeezed batch (7.16), which has no padding and
+//! takes less than half of the packed one.
+//!
 //! A frame is untrusted: every size is checked before memory is taken for it.
 //!
 //! Each thread keeps one compression and one decompression context, made on first use. zstd
@@ -14,8 +17,10 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::SLOTS;
 use crate::encoding::plain::{
-    estimate_by_share, gather, no_shared, push_ends, read_lengths, rows_of, value_at, write_lengths,
+    estimate_by_share, gather, missing_row, no_shared, push_ends, read_lengths, rows_of, value_at,
+    write_lengths,
 };
+use crate::encoding::squeeze::{Squeezed, write_squeezed};
 use ::zstd::zstd_safe::{self, CCtx, CParameter, DCtx, DParameter, FrameHeaderStatus, FrameType};
 use base::{BATCH_ROWS, ColumnVector, Error, Result, Value, VarBytes};
 use std::cell::RefCell;
@@ -216,6 +221,19 @@ fn write(
     let mut builder = ColumnBuilder::new(out, id, column)?;
     let values = as_bytes(&column.data)?;
     builder.set_shared(dictionary)?;
+    // Squeezed lengths take the compressor for themselves, so they are written before it is held.
+    let mut squeezed = Vec::new();
+    if id == EncodingId::SQUEEZED_TEXT {
+        for batch in 0..builder.batches() {
+            let lengths = builder.batch_rows(batch).map(|row| {
+                let value = values.get(row).ok_or_else(missing_row)?;
+                Ok(value.len() as u64)
+            });
+            let mut out = Vec::new();
+            write_squeezed(&lengths.collect::<Result<Vec<_>>>()?, &mut out)?;
+            squeezed.push(out);
+        }
+    }
     with_compressor(|context| {
         let damaged = |_| failed("load a zstd dictionary");
         if !dictionary.is_empty() {
@@ -226,8 +244,12 @@ fn write(
         for batch in 0..builder.batches() {
             gather(values, builder.batch_rows(batch), &mut bytes, &mut lengths)?;
             let to = builder.batch();
-            write_lengths(&lengths, to)?;
-            to.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            if let Some(lengths) = squeezed.get(batch) {
+                to.extend_from_slice(lengths);
+            } else {
+                write_lengths(&lengths, to)?;
+                to.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            }
             compress_into(context, &bytes, &mut scratch, to)?;
         }
         if !dictionary.is_empty() {
@@ -253,6 +275,37 @@ fn write_or_undo(
     result
 }
 
+/// Reads the squeezed lengths at the start of a batch of encoding 17 into the first places of
+/// `lengths`. Gives their sum, which is at most 8 MiB, and the frame behind them.
+pub(crate) fn squeezed_lengths<'a>(
+    view: &ColumnView<'a>,
+    batch: usize,
+    lengths: &mut [u32; SLOTS],
+) -> Result<(usize, &'a [u8])> {
+    let at = view.batch_offset(batch);
+    let rows = view.batch_rows(batch).len();
+    let (squeezed, frame) =
+        Squeezed::parse(view.batch(batch)?, rows).map_err(|error| offset_by(error, at))?;
+    let mut numbers = [0; SLOTS];
+    squeezed
+        .unpack(&mut numbers)
+        .map_err(|error| offset_by(error, at))?;
+    let mut total = 0;
+    for (len, &number) in lengths.iter_mut().zip(&numbers).take(rows) {
+        // Each is held to a batch before it is added, so the sum cannot run over.
+        let number = usize::try_from(number).unwrap_or(usize::MAX);
+        total += number.min(MAX_BATCH_BYTES + 1);
+        *len = u32::try_from(number).unwrap_or(u32::MAX);
+    }
+    if total > MAX_BATCH_BYTES {
+        return Err(corrupt(
+            "lengths that add up to more than a batch",
+            at as u64,
+        ));
+    }
+    Ok((total, frame))
+}
+
 /// Appends the values of one batch to `out` and puts their lengths into the first places of
 /// `lengths`.
 fn expand_batch(
@@ -265,21 +318,26 @@ fn expand_batch(
     let at = view.batch_offset(batch);
     let rows = view.batch_rows(batch).len();
     let bytes = view.batch(batch)?;
-    let (total, rest) = read_lengths(bytes, at, MAX_BATCH_BYTES, lengths, rows)?;
-    let (&raw_len, frame) = rest
-        .split_first_chunk::<4>()
-        .ok_or_else(|| corrupt("a zstd batch without its raw length", at as u64))?;
-    if u32::from_le_bytes(raw_len) as usize != total {
-        return Err(corrupt(
-            "a raw length that is not the sum of the lengths",
-            at as u64,
-        ));
-    }
+    let (total, frame) = if view.encoding() == EncodingId::SQUEEZED_TEXT {
+        squeezed_lengths(view, batch, lengths)?
+    } else {
+        let (total, rest) = read_lengths(bytes, at, MAX_BATCH_BYTES, lengths, rows)?;
+        let (&raw_len, frame) = rest
+            .split_first_chunk::<4>()
+            .ok_or_else(|| corrupt("a zstd batch without its raw length", at as u64))?;
+        if u32::from_le_bytes(raw_len) as usize != total {
+            return Err(corrupt(
+                "a raw length that is not the sum of the lengths",
+                at as u64,
+            ));
+        }
+        (total, frame)
+    };
     expand_frame(frame, total, dictionary, out)
         .map_err(|error| offset_by(error, at + bytes.len() - frame.len()))
 }
 
-/// The dictionary of a column of `id`: the shared part of encoding 11, and none for encoding 10.
+/// The dictionary of a column: the shared part of encoding 11, and none for the others.
 fn dictionary_of<'a>(view: &ColumnView<'a>) -> Result<&'a [u8]> {
     if view.encoding() == EncodingId::ZSTD_DICT {
         Ok(view.shared())
@@ -320,36 +378,52 @@ fn decode_one(id: EncodingId, data: &[u8], row: u32) -> Result<Value> {
 /// Encoding 10.
 pub struct Zstd;
 
-impl Encoding for Zstd {
-    fn id(&self) -> EncodingId {
-        EncodingId::ZSTD
-    }
+/// Encoding 17.
+pub struct SqueezedText;
 
-    fn name(&self) -> &'static str {
-        "zstd"
-    }
+/// Both encodings without a dictionary, which differ in their lengths alone.
+macro_rules! without_dictionary {
+    ($encoding:ty, $id:expr, $name:literal) => {
+        impl Encoding for $encoding {
+            fn id(&self) -> EncodingId {
+                $id
+            }
 
-    fn estimate(&self, sample: &ColumnVector) -> Option<usize> {
-        estimate_by_share(sample, |part| {
-            let mut out = Vec::new();
-            self.encode(part, &mut out).ok()?;
-            Some(out.len())
-        })
-    }
+            fn name(&self) -> &'static str {
+                $name
+            }
 
-    fn encode(&self, column: &ColumnVector, out: &mut Vec<u8>) -> Result<()> {
-        let column = fill_nulls(column)?;
-        write_or_undo(EncodingId::ZSTD, &column, &[], out)
-    }
+            fn estimate(&self, sample: &ColumnVector) -> Option<usize> {
+                estimate_by_share(sample, |part| {
+                    let mut out = Vec::new();
+                    self.encode(part, &mut out).ok()?;
+                    Some(out.len())
+                })
+            }
 
-    fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
-        decode_batch(EncodingId::ZSTD, data, batch, out)
-    }
+            fn encode(&self, column: &ColumnVector, out: &mut Vec<u8>) -> Result<()> {
+                let column = fill_nulls(column)?;
+                write_or_undo($id, &column, &[], out)
+            }
 
-    fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        decode_one(EncodingId::ZSTD, data, row)
-    }
+            fn decode_batch(
+                &self,
+                data: &[u8],
+                batch: usize,
+                out: &mut ColumnVector,
+            ) -> Result<()> {
+                decode_batch($id, data, batch, out)
+            }
+
+            fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
+                decode_one($id, data, row)
+            }
+        }
+    };
 }
+
+without_dictionary!(Zstd, EncodingId::ZSTD, "zstd");
+without_dictionary!(SqueezedText, EncodingId::SQUEEZED_TEXT, "squeezed_text");
 
 /// Encoding 11.
 pub struct ZstdDictionary;

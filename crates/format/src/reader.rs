@@ -19,10 +19,13 @@ use crate::block::{
     corrupt, offset_by, round8,
 };
 use crate::encoding::column::{
-    ColumnView, PRELUDE_BYTES, StorageClass, as_bytes, as_bytes_mut, read_fixed,
+    ColumnView, PRELUDE_BYTES, StorageClass, as_bytes, as_bytes_mut, read_fixed, storage_value,
+    value_bytes as stored_bytes,
 };
+use crate::encoding::dict::read_codes;
 use crate::encoding::packed::{Packed, SLOTS};
-use crate::encoding::{Encoding, by_id, random_access};
+use crate::encoding::zstd::squeezed_lengths;
+use crate::encoding::{Encoding, by_id, cold_only, random_access};
 use crate::header::{BlockHeader, ColumnDesc, open_block, u16_at, u32_at};
 use crate::longvalue::{LongRef, LongValues, read_long_table};
 use base::keyenc::encode_key;
@@ -69,8 +72,8 @@ struct Lookup {
     best: Vec<u8>,
 }
 
-/// For each key column, the one batch that a lookup has decoded because its encoding cannot give
-/// one value alone.
+/// For each key column, and behind them for the sequence numbers, the one batch that a lookup has
+/// decoded because its encoding cannot give one value alone.
 type Decoded = Vec<Option<(usize, ColumnVector)>>;
 
 /// One column of the block, its prelude checked against its entry.
@@ -163,15 +166,35 @@ impl Column<'_> {
     }
 
     /// Value `index` of a decoded batch of this column, as [`Encoding::decode_one`] gives it. It
-    /// is for the zstd encodings, which hold values of variable length.
+    /// is for the encodings of cold blocks, which cannot give one value alone.
     fn value_of(&self, values: &ColumnVector, index: usize) -> Result<Value> {
         if values.is_null(index) {
             return Ok(Value::Null);
         }
-        let bytes = as_bytes(&values.data)?
-            .get(index)
-            .ok_or_else(|| self.corrupt("a batch with too few values"))?;
-        Ok(Value::Bytes(bytes.into()))
+        if index >= values.len() {
+            return Err(self.corrupt("a batch with too few values"));
+        }
+        let mut scratch = Vec::new();
+        let bytes = stored_bytes(&values.data, index, &mut scratch)?;
+        storage_value(self.class, bytes, self.at)
+    }
+
+    /// The stored value of a row. From an encoding that cannot give one alone it comes out of the
+    /// row's batch, which stays in `cached` for the next row of a lookup.
+    fn value_at(&self, row: u32, cached: &mut Option<(usize, ColumnVector)>) -> Result<Value> {
+        if random_access(self.desc.encoding) {
+            return self.decode_one(row);
+        }
+        let (batch, index) = (row as usize / BATCH_ROWS, row as usize % BATCH_ROWS);
+        let values = match cached {
+            Some((held, values)) if *held == batch => values,
+            _ => {
+                let mut values = ColumnVector::new(self.desc.ty);
+                self.decode_batch(batch, &mut values)?;
+                &mut cached.insert((batch, values)).1
+            }
+        };
+        self.value_of(values, index)
     }
 
     /// What the frame of a column cannot check about a decoded batch.
@@ -255,9 +278,13 @@ fn fetch(source: &dyn LongValues, at: &LongRef, column: usize, out: &mut Vec<u8>
 /// The length of each of the 1,024 slots at the start of a batch of variable length (7.1).
 fn lengths_of(view: &ColumnView<'_>, batch: usize) -> Result<[u32; SLOTS]> {
     let at = view.batch_offset(batch);
+    let mut lengths = [0; SLOTS];
+    if view.encoding() == EncodingId::SQUEEZED_TEXT {
+        squeezed_lengths(view, batch, &mut lengths)?;
+        return Ok(lengths);
+    }
     let packed =
         Packed::<u32>::parse(view.batch(batch)?, false).map_err(|error| offset_by(error, at))?;
-    let mut lengths = [0; SLOTS];
     packed.unpack(&mut lengths)?;
     Ok(lengths)
 }
@@ -287,8 +314,8 @@ fn value_bytes(column: &Column<'_>, view: &ColumnView<'_>, batch: usize) -> Resu
             let bytes = codes.saturating_mul(MAX_SYMBOL_BYTES);
             (bytes.min(MAX_BATCH_BYTES), 0)
         }
-        EncodingId::DICTIONARY => dictionary_bytes(view, batch)?,
-        // Plain and both forms of zstd say the length of every value.
+        EncodingId::DICTIONARY | EncodingId::SQUEEZED_DICT => dictionary_bytes(view, batch)?,
+        // Plain and the forms of zstd say the length of every value.
         _ => (sum_of(&lengths_of(view, batch)?, rows.len()), 0),
     })
 }
@@ -299,19 +326,20 @@ fn dictionary_bytes(view: &ColumnView<'_>, batch: usize) -> Result<(usize, usize
     let entries = ColumnView::parse(view.shared())?;
     let count = entries.rows();
     let coded = entries.encoding() == EncodingId::FSST;
-    if count > MAX_DICT_ENTRIES || !(coded || entries.encoding() == EncodingId::PLAIN) {
+    let squeezed = entries.encoding() == EncodingId::SQUEEZED_TEXT;
+    if count > MAX_DICT_ENTRIES || !(coded || squeezed || entries.encoding() == EncodingId::PLAIN) {
         return Err(corrupt("dictionary entries that cannot be", 0));
     }
     let factor = if coded { MAX_SYMBOL_BYTES } else { 1 };
 
     let at = view.batch_offset(batch);
-    let packed =
-        Packed::<u16>::parse(view.batch(batch)?, false).map_err(|error| offset_by(error, at))?;
     let mut codes = [0; SLOTS];
-    packed.unpack(&mut codes)?;
+    read_codes(view, batch, &mut codes)?;
     // As the decoder does, only the batches of entries that a code asks for are read.
     let mut lengths: Vec<Option<[u32; SLOTS]>> = vec![None; entries.batches()];
     let mut bytes: usize = 0;
+    // The decoder holds the squeezed entries of a batch that is asked for whole.
+    let mut entry_bytes: usize = 0;
     for (row, &code) in view.batch_rows(batch).zip(&codes) {
         if view.is_null(row) {
             continue;
@@ -323,14 +351,37 @@ fn dictionary_bytes(view: &ColumnView<'_>, batch: usize) -> Result<(usize, usize
         let cached = cached.ok_or_else(no_entry)?;
         let slots = match cached {
             Some(slots) => slots,
-            None => cached.insert(lengths_of(&entries, part)?),
+            None => {
+                let slots = cached.insert(lengths_of(&entries, part)?);
+                if squeezed {
+                    let rows = entries.batch_rows(part).len();
+                    entry_bytes = entry_bytes.saturating_add(sum_of(slots, rows));
+                }
+                slots
+            }
         };
         let len = slots.get(index).ok_or_else(no_entry)?;
         bytes = bytes.saturating_add((*len as usize).saturating_mul(factor));
     }
     // The decoder keeps a slice, a size and 17 bytes for each entry, and this kept the lengths.
     let kept = 56 * count + size_of::<[u32; SLOTS]>() * lengths.len();
+    let kept = kept.saturating_add(entry_bytes);
     Ok((bytes.min(MAX_BATCH_BYTES), kept))
+}
+
+/// At most what the decoder of a squeezed column holds besides its values: a part that was a frame,
+/// the numbers of a batch and, for a dictionary of values of a fixed width, its entries.
+fn squeezed_bytes(column: &Column<'_>, view: &ColumnView<'_>) -> Result<usize> {
+    const PART_AND_NUMBERS: usize = 32 << 10;
+    let entries = match column.class.stored_width() {
+        Some(width) if column.desc.encoding == EncodingId::SQUEEZED_DICT => {
+            let entries = ColumnView::parse(view.shared()).map_err(|error| column.moved(error))?;
+            // All of them, and one batch as it is decoded and written out.
+            width.saturating_mul(entries.rows().min(MAX_DICT_ENTRIES) + 3 * BATCH_ROWS)
+        }
+        _ => 0,
+    };
+    Ok(PART_AND_NUMBERS.saturating_add(entries))
 }
 
 impl<'a> BlockReader<'a> {
@@ -496,7 +547,7 @@ impl<'a> BlockReader<'a> {
         let rows = self.header.rows as usize;
         let first = batch * BATCH_ROWS;
         let count = rows.saturating_sub(first).min(BATCH_ROWS);
-        let mut decoded: Decoded = self.key.iter().map(|_| None).collect();
+        let mut decoded: Decoded = vec![None; self.key.len() + 1];
         let (mut low, mut high) = (0, count);
         while low < high {
             let middle = low + (high - low) / 2;
@@ -572,6 +623,9 @@ impl<'a> BlockReader<'a> {
                 (values.saturating_add(4 * (rows + 1)), besides)
             }
         };
+        if cold_only(column.desc.encoding) {
+            besides = besides.saturating_add(squeezed_bytes(&column, &view)?);
+        }
         // Emptying the values of the null rows copies a column of variable length.
         if column.class == StorageClass::Bytes && view.nulls() > 0 {
             besides = besides.saturating_add(held.saturating_mul(3));
@@ -792,23 +846,10 @@ impl<'a> BlockReader<'a> {
         };
         out.extend_from_slice(&branch.cast_unsigned().to_be_bytes());
 
-        for (&place, cached) in self.key.iter().zip(decoded) {
+        let mut decoded = decoded.iter_mut();
+        for (&place, cached) in self.key.iter().zip(decoded.by_ref()) {
             let column = self.column(place)?;
-            let stored = if random_access(column.desc.encoding) {
-                column.decode_one(row)?
-            } else {
-                let (batch, index) = (row as usize / BATCH_ROWS, row as usize % BATCH_ROWS);
-                let values = match cached {
-                    Some((held, values)) if *held == batch => values,
-                    _ => {
-                        let mut values = ColumnVector::new(column.desc.ty);
-                        column.decode_batch(batch, &mut values)?;
-                        &mut cached.insert((batch, values)).1
-                    }
-                };
-                column.value_of(values, index)?
-            };
-            let value = column.logical(stored)?;
+            let value = column.logical(column.value_at(row, cached)?)?;
             encode_key(std::slice::from_ref(&value), &[column.desc.descending], out)
                 .map_err(|_| column.corrupt("a value that no key holds"))?;
             if out.len() > BRANCH_BYTES + MAX_KEY_BYTES {
@@ -817,7 +858,11 @@ impl<'a> BlockReader<'a> {
         }
 
         let seqs = self.column(SEQ_AT)?;
-        match seqs.decode_one(row)? {
+        let seq = match decoded.next() {
+            Some(cached) => seqs.value_at(row, cached)?,
+            None => seqs.decode_one(row)?,
+        };
+        match seq {
             Value::I64(seq) if seq >= 0 => {
                 out.extend_from_slice(&(!seq.cast_unsigned()).to_be_bytes());
                 Ok(())

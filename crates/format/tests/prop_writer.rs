@@ -14,7 +14,7 @@ use format::block::{
     BlockSpec, EncodedBlock, EncodingId, Opener, RowBatch, RowMeta, RowOp, Sealer, Temperature,
 };
 use format::encoding::column::StorageClass;
-use format::encoding::{by_id, candidates};
+use format::encoding::{by_id, candidates, cold_only};
 use format::header::{BlockHeader, open_block};
 use format::longvalue::{decode_long, long_table_len, read_long_table};
 use format::stats::column_stats;
@@ -663,7 +663,6 @@ fn every_block_but_the_last_is_within_5_percent_of_the_target() {
 #[test]
 fn equal_input_gives_equal_bytes_and_a_hot_block_has_no_zstd() {
     let _shared = shared();
-    let zstd = [EncodingId::ZSTD, EncodingId::ZSTD_DICT];
     let cold_zstd = Cell::new(0);
     for_each_seed(SEEDS, |seed| {
         let mut rng = TestRng::new(seed);
@@ -683,7 +682,7 @@ fn equal_input_gives_equal_bytes_and_a_hot_block_has_no_zstd() {
             let used = one
                 .iter()
                 .flat_map(|block| header_of(block, Some(&first)).0.columns)
-                .filter(|column| zstd.contains(&column.encoding))
+                .filter(|column| cold_only(column.encoding))
                 .count();
             match temperature {
                 Temperature::Hot => assert_eq!(used, 0),

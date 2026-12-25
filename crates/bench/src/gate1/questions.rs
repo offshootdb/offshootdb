@@ -26,7 +26,7 @@ use format::block::{MAX_ROWS, OPEN_HEADER_BYTES, SEQ_COLUMN, corrupt};
 use format::encoding::column::{ColumnView, StorageClass};
 use format::encoding::packed::{Packed, SLOTS};
 use format::encoding::patch::patches_len;
-use format::encoding::{all, by_id};
+use format::encoding::{all, by_id, cold_only};
 use format::header::ColumnDesc;
 use format::{BlockReader, BlockSpec, EncodingId, Temperature};
 use std::collections::{BTreeMap, BTreeSet};
@@ -622,7 +622,7 @@ pub fn column_padding(data: &[u8]) -> Result<f64> {
     }
     let share = 1.0 - view.rows() as f64 / (view.batches() * SLOTS) as f64;
     let entries = match view.encoding() {
-        EncodingId::DICTIONARY => column_padding(view.shared())?,
+        EncodingId::DICTIONARY | EncodingId::SQUEEZED_DICT => column_padding(view.shared())?,
         _ => 0.0,
     };
     Ok(share * packed_part as f64 + entries)
@@ -671,7 +671,7 @@ pub fn chunk_sizes(
     let mut sizes = Vec::new();
     for encoding in all() {
         let id = encoding.id();
-        let zstd = matches!(id, EncodingId::ZSTD | EncodingId::ZSTD_DICT);
+        let zstd = cold_only(id);
         if (zstd && temperature == Temperature::Hot) || encoding.estimate(chunk).is_none() {
             continue;
         }
