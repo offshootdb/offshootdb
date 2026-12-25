@@ -408,8 +408,8 @@ impl Symbols {
         Ok((table, 1 + at))
     }
 
-    /// The table for the values of a whole batch, or for a long one. Making it costs about as
-    /// much as expanding a few hundred bytes with this one.
+    /// The table for the values of a whole batch, or for a long one. A single short value is
+    /// expanded with this one, as making the other has a cost of its own.
     fn for_many(&self) -> Result<kernel::Symbols> {
         kernel::Symbols::new(&self.words, &self.lens)
     }
