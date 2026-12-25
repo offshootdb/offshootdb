@@ -396,8 +396,12 @@ impl Symbols {
             if len == 0 || usize::from(len) > MAX_SYMBOL_BYTES {
                 return Err(corrupt("a symbol of no or too many bytes", 1 + code as u64));
             }
-            let symbol = rest.get(at..).and_then(|rest| rest.get(..usize::from(len)));
-            *word = word_of(symbol.ok_or_else(short)?);
+            let len_bytes = usize::from(len);
+            let symbols = rest.get(at..).ok_or_else(short)?;
+            *word = match symbols.first_chunk::<8>() {
+                Some(&bytes) => u64::from_le_bytes(bytes) & mask(len_bytes),
+                None => word_of(symbols.get(..len_bytes).ok_or_else(short)?),
+            };
             *kept = len;
             at += usize::from(len);
         }

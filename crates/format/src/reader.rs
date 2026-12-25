@@ -720,10 +720,14 @@ impl<'a> BlockReader<'a> {
         }
         let source = self.long_values.ok_or_else(needs_source)?;
 
-        // The memory grows with what the source gives, not with what the table says.
-        let held = as_bytes(&out.data)?;
-        let mut whole = VarBytes::new();
-        whole.offsets.reserve(rows);
+        // The values are put together where the batch was, whose memory a caller that decodes
+        // many batches has already paid for. It grows with what the source gives, not with what
+        // the table says.
+        let present = out.validity.clone();
+        let is_null = |row| present.as_ref().is_some_and(|present| !present.get(row));
+        let whole = as_bytes_mut(&mut out.data)?;
+        let held = whole.clone();
+        whole.clear();
         let mut value = Vec::new();
         for row in 0..rows {
             let stand_in = held
@@ -731,7 +735,7 @@ impl<'a> BlockReader<'a> {
                 .ok_or_else(|| column.corrupt("a batch with too few values"))?;
             match here.next_if(|&&(long, _)| long as usize == first + row) {
                 Some((_, at)) => {
-                    if out.is_null(row) || !stand_in.is_empty() {
+                    if is_null(row) || !stand_in.is_empty() {
                         return Err(column.corrupt("a long value where no empty value stands"));
                     }
                     fetch(source, at, column.at, &mut value)?;
@@ -740,7 +744,6 @@ impl<'a> BlockReader<'a> {
                 None => whole.push(stand_in)?,
             }
         }
-        *as_bytes_mut(&mut out.data)? = whole;
         Ok(())
     }
 
