@@ -30,7 +30,7 @@ use base::numeric::order_part;
 use base::{
     BranchId, ColumnData, ColumnId, ColumnType, ColumnVector, Error, Result, Seq, Value, VarBytes,
 };
-use kernels::keycmp;
+use kernels::{keycmp, utf8};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -221,16 +221,16 @@ impl Column<'_> {
 /// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter,
 /// which it does wherever it is cut when all of them are ASCII.
 fn is_text(values: &VarBytes) -> bool {
-    if values.bytes.is_ascii() {
-        let len = values.bytes.len();
-        return values.offsets.iter().all(|&offset| offset as usize <= len);
+    let (bytes, mut offsets) = (&values.bytes, values.offsets.iter());
+    if bytes.is_ascii() {
+        return offsets.all(|&offset| offset as usize <= bytes.len());
     }
-    std::str::from_utf8(&values.bytes).is_ok_and(|text| {
-        values
-            .offsets
-            .iter()
-            .all(|&offset| text.is_char_boundary(offset as usize))
-    })
+    // As `str::is_char_boundary` says it: the end, or a byte that no letter goes on with.
+    let starts = |offset: usize| match bytes.get(offset) {
+        Some(&byte) => !(0x80..0xC0).contains(&byte),
+        None => offset == bytes.len(),
+    };
+    utf8::is_utf8(bytes) && offsets.all(|&offset| starts(offset as usize))
 }
 
 fn needs_source() -> Error {

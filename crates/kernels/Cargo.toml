@@ -26,5 +26,5 @@ harness = false
 # names, so that they match the unit tests and the tests named after a kernel.
 [package.metadata.check]
 features = []
-miri = ["crc", "delta", "filter", "fsst", "keycmp", "unpack"]
+miri = ["crc", "delta", "filter", "fsst", "keycmp", "unpack", "utf8"]
 mem64 = []

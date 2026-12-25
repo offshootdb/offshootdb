@@ -12,3 +12,4 @@ pub mod fsst;
 pub mod keycmp;
 mod level;
 pub mod unpack;
+pub mod utf8;

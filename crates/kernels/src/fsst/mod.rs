@@ -218,8 +218,9 @@ mod tests {
 
     #[test]
     fn fsst_refuses_damaged_codes_anywhere() {
+        let lengths = if cfg!(miri) { 7..11 } else { 1..40 };
         for version in versions() {
-            for len in 1..40 {
+            for len in lengths.clone() {
                 for at in 0..len {
                     let mut codes = vec![2; len];
                     let whole = [len as u32];
