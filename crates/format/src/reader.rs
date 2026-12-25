@@ -19,7 +19,7 @@ use crate::block::{
     corrupt, offset_by, round8,
 };
 use crate::encoding::column::{
-    ColumnView, PRELUDE_BYTES, StorageClass, as_bytes, as_bytes_mut, read_fixed, storage_value,
+    ColumnView, PRELUDE_BYTES, StorageClass, as_bytes_mut, read_fixed, storage_value,
     value_bytes as stored_bytes,
 };
 use crate::encoding::dict::read_codes;
