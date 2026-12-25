@@ -8,6 +8,7 @@
 pub mod crc;
 pub mod delta;
 pub mod filter;
+pub mod fsst;
 pub mod keycmp;
 mod level;
 pub mod unpack;
