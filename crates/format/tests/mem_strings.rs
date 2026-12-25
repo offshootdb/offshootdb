@@ -145,9 +145,10 @@ fn frames_that_declare_1_gib() {
     }
 }
 
-/// A frame inside a squeezed batch that declares far more than its part may hold.
+/// A frame inside a squeezed batch, there without its magic number, that declares far more than its
+/// part may hold.
 fn parts_that_declare_1_gib() {
-    let huge = frame(0xA0, None, GIB);
+    let huge = frame(0xA0, None, GIB).split_off(4);
     for (id, head) in [
         (EncodingId::SQUEEZED, &[0, 255, 255, 0, 0, 0, 0, 0][..]),
         (EncodingId::SQUEEZED_DICT, &[]),

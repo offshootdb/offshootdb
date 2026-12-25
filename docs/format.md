@@ -1,5 +1,7 @@
 Status: signed, version 1, on 24 December 2026 by het-dave
 
+**Added after the signature, on 26 December 2026 (M03-S13), and not signed yet:** squeezed batches (6.4), encodings 15, 16 and 17 (7.14 to 7.16), their rows in the table of section 7, and example 13.6. They are for cold blocks only. Nothing that was signed changes, and every block written before reads as it did. The owner's merge of M03-S13 signs them.
+
 **Changing this document** (contracts C1). A later change needs a new format version or, before Gate 1 only, a new signature by the owner. A later milestone may add a section for its own reserved ids; the owner's merge signs it.
 
 # Block format, version 1
@@ -69,7 +71,7 @@ The sizes add up to 64.
 - **CRC32C** (Castagnoli): polynomial `0x1EDC6F41`, input and output reflected, start value and final XOR `0xFFFFFFFF`. The 9 bytes `123456789` give `0xE3069283`.
 - **Never changes, in any version:** the magic, the places of `format_version`, `stored_len` and `checksum`, and the way the checksum is computed. So an old reader can tell a damaged block from a newer one.
 - A block that is not sealed has `domain`, `key_id` and `nonce` all zero, else `Corrupt`.
-- A cold block may use zstd (encodings 10 and 11, long value codec 1). Writer: a hot block never does. A reader does not depend on the flag.
+- A cold block may use zstd (encodings 10, 11 and 15 to 17, long value codec 1). Writer: a hot block never does. A reader does not depend on the flag.
 
 ## 4. Body of a data block
 
@@ -296,6 +298,26 @@ A batch of fewer than 1,024 rows still packs 1,024 numbers. Slots from `n` on ar
 
 Writer (width and reference): every width from 0 to T is tried and, for a batch with a reference, as reference the numbers at ranks 0, 8 and 32 of the 1,024 sorted as signed numbers. The smallest batch wins; among equals the smaller width, then the lower rank. A patched slot packs 0.
 
+### 6.4 Squeezed batches
+
+What encodings 15, 16 and 17 store where the others have a packed batch. It is for cold blocks: it takes fewer bytes, but no number can be read without the others of its batch.
+
+A squeezed batch holds `n` unsigned numbers, one for each row of the batch, of `w` bytes each. Nothing is padded.
+
+| Offset | Size | Name | Meaning |
+|---|---|---|---|
+| 0 | 1 | `w` | bytes of a number: 0 to 8 in form 0, 1 to 16 in form 1 |
+| 1 | 1 | `form` | 0: byte planes. 1: whole numbers. Another form is `NotSupported` |
+| 2, follows directly | `2*k` | `sizes` | u16 each: the stored bytes of each part |
+| `2 + 2*k`, follows directly | the sum of the sizes | parts | one after another |
+
+- **Form 0** has `k = w` parts. Part `j` is byte `j` of every number, the lowest byte first: n bytes. With `w` = 0 there is no part, and every number is 0.
+- **Form 1** has one part, `k` = 1: the n numbers one after another, `n*w` bytes, each little-endian.
+
+A part whose size is its full length (n, or `n*w`) is stored as it is. A smaller one is a zstd frame (RFC 8878) that expands to exactly that length, without its first four bytes, which are always `28 B5 2F FD`. The frame is held to the rules of 7.10 before any memory is taken. A size above the full length, or a `w` outside its range, is `Corrupt`.
+
+Writer: `w` is the fewest bytes that hold the largest number. Both forms are made, and the smaller is kept; among equals form 0. A part is compressed at level 3, without a checksum, and kept as a frame only when that is smaller than the part.
+
 ## 7. Encodings
 
 | Id | Name | Classes | Shared part | A batch | Packs 1,024 slots |
@@ -314,6 +336,9 @@ Writer (width and reference): every width from 0 to T is tried and, for a batch 
 | 12 | ALP | 6, 7 | none | exponents, packed integers, exceptions | integers |
 | 13 | ALP-RD | 6, 7 | cut position, left parts | codes, right parts, exceptions | codes, right parts |
 | 14 | raw fixed width | 2 to 7, 9 | none | values | no |
+| 15 | squeezed numbers | 2 to 7; 9 up to width 16 | none | reference, squeezed numbers, exceptions | no |
+| 16 | squeezed dictionary | 2 to 8; 9 up to width 16 | a column of entries | squeezed codes | no |
+| 17 | squeezed text | 8 | none | squeezed lengths, frame | no |
 
 Another id is `NotSupported`. A listed id on another class is `Corrupt`. "None" means `shared_len` is 0.
 
@@ -494,6 +519,57 @@ Value i is `(left << p) | right[i]`, where `left` is `left_parts[code[i]]`, or t
 ### 7.13 Encoding 14, raw fixed width
 
 A batch is the n values, one after another, `n * value_width` bytes. Nothing is padded.
+
+### 7.14 Encoding 15, squeezed numbers
+
+Cold blocks only (writer rule), as are 16 and 17. A batch of class 9 is one squeezed batch (6.4) of form 1 whose `w` is the value width, and nothing else. For the other classes, with `W` the value width:
+
+| Offset | Size | Name | Meaning |
+|---|---|---|---|
+| 0 | 1 | `form` | 0: from the reference. 1: from the value before. Another is `NotSupported` |
+| 1 | 1 | `e` | exponent, as in 7.11, or 255 |
+| 2 | 1 | `f` | factor, as in 7.11, or 255 |
+| 3 | 1 | reserved | zero |
+| 4 | 2 | `exceptions` | `x`, 0 to 1,024 |
+| 6 | 2 | reserved | zero |
+| 8 | R | `reference` | i64, `R` = 8; for class 5 an i128, `R` = 16 |
+| `8 + R` | 8 | `first` | i64, only with `form` = 1 |
+| follows directly | L | numbers | squeezed batch: `s[0]` to `s[n-1]`, of at most 8 bytes each |
+| `round8(end of numbers)` | | exception list | a patch list (6.2) of `x` entries, `W` bytes a value |
+
+The numbers give one integer `v[i]` for each row, all arithmetic modulo 2^64:
+
+```
+form 0:  v[i] = reference + s[i]
+form 1:  v[0] = first,  v[i] = v[i-1] + reference + s[i];  s[0] is not read
+```
+
+- **Classes 2, 3 and 4:** the value is the low `8*W` bits of `v[i]`.
+- **Class 5:** the value is `reference + s[i]` as an i128; a sum outside i128 is `Corrupt`, and so is form 1.
+- **Classes 6 and 7, `e` and `f` both 255:** the low `8*W` bits of `v[i]` are the bits of the float.
+- **Classes 6 and 7 otherwise:** `v[i]` is the integer `d` of 7.11, and the value is `(d * 10^f) * 10^-e` by the rules and the tables given there. An exception then replaces the value at its position. A position of n or more is `Corrupt`.
+
+`e` and `f` other than 255 on classes 2 to 5, an `e` or `f` outside the range of 7.11, and exceptions beside 255 are `Corrupt`.
+
+Writer: both forms are made, and the smaller is kept; among equals form 0. The reference is the smallest value, or in form 1 the smallest step. A float column takes the pairs of 7.11. A batch tries the integers when at most half of its values are exceptions, and the bits when more than one value in 16 is. A batch of class 5 that spans 2^64 or more cannot be written this way.
+
+### 7.15 Encoding 16, squeezed dictionary
+
+As encoding 8 (7.8), with two differences:
+
+- A batch is one squeezed batch of the codes of the n rows, and nothing else.
+- The entries may also have encoding 15, for classes 2 to 7 and 9, or 17, for class 8.
+
+Writer: the entries take the smallest of the encodings they may have; among equals the lowest id.
+
+### 7.16 Encoding 17, squeezed text
+
+| Offset | Size | Name | Meaning |
+|---|---|---|---|
+| 0 | L | lengths | squeezed batch: the bytes of each value |
+| L, follows directly | to the batch end | frame | one zstd frame (RFC 8878), whole, that expands to the n values, one after another |
+
+As encoding 10 (7.10), whose packed lengths take 1,024 places in a batch of any size. There is no `raw_len`: the frame states a content size equal to the sum of the lengths, which is at most 8 MiB, else `Corrupt`. The other checks and the level are those of 7.10. Writer: it takes the place of encoding 10, which a reader still reads.
 
 ## 8. Long values
 
@@ -927,6 +1003,17 @@ A Text column whose lowest value is "a quiet morning by the harbour" (30 bytes) 
 
 With the byte `61` followed by sixteen bytes `FF`, the only byte below `FF` among the first 16 is the first, so the max is the single byte `62`.
 
+### 13.6 A squeezed batch
+
+The three numbers 257, 258 and 259, two bytes each. No part is made smaller by zstd, so all are stored as they are. In planes, form 0, the batch is 12 bytes, and whole, form 1, it is 10, which the writer keeps:
+
+```
+form 0:  02 00 03 00 03 00 01 02 03 01 01 01
+form 1:  02 01 06 00 01 01 02 01 03 01
+```
+
+Read form 0: `w` 2, two sizes of 3, then the low bytes `01 02 03` and the high bytes `01 01 01`. Read form 1: `w` 2, one size of 6, then the numbers one after another.
+
 ## 14. What one point read touches
 
 A made-up hot block: a table of 10 columns and the 3 internal ones, 1,300 rows in two batches, no nulls, not sealed, no patches. The packed widths are assumed. The batch keys take 14 bytes. **These numbers are sums over the layouts above. Nothing was measured.**
@@ -959,7 +1046,7 @@ So one point read:
 
 The search for the row probes at most 11 rows of one batch, in branch, seq and the key columns (11.3). Operation is read once.
 
-With rows this wide a block has little more than one batch, so decoding one batch saves little: what keeps a point read small is decoding one value. Narrower rows give more batches to a block. Zstd (cold blocks) is the known exception: one batch of text is expanded as a whole.
+With rows this wide a block has little more than one batch, so decoding one batch saves little: what keeps a point read small is decoding one value. Narrower rows give more batches to a block. Cold blocks are the known exception: in encodings 10, 11 and 15 to 17 one batch is expanded as a whole.
 
 ## 15. What would force version 2
 

@@ -33,7 +33,7 @@ const TABLE: TableId = TableId(42);
 const SCHEMA_VERSION: u32 = 3;
 
 /// The files of version 1. A file of one encoding starts with its id.
-const NAMES: [&str; 22] = [
+const NAMES: [&str; 25] = [
     "01-plain",
     "02-constant",
     "03-bitpack",
@@ -56,6 +56,10 @@ const NAMES: [&str; 22] = [
     "nulls",
     "one-row",
     "sealed",
+    // Added by M03-S13, behind the others, whose rows depend on their place.
+    "15-squeezed",
+    "16-squeezed_dict",
+    "17-squeezed_text",
 ];
 
 const E_PLAIN: EncodingId = EncodingId::PLAIN;
@@ -72,6 +76,9 @@ const E_ZSTD_DICT: EncodingId = EncodingId::ZSTD_DICT;
 const E_ALP: EncodingId = EncodingId::ALP;
 const E_ALPRD: EncodingId = EncodingId::ALP_RD;
 const E_RAW: EncodingId = EncodingId::RAW;
+const E_SQUEEZED: EncodingId = EncodingId::SQUEEZED;
+const E_SQUEEZED_DICT: EncodingId = EncodingId::SQUEEZED_DICT;
+const E_SQUEEZED_TEXT: EncodingId = EncodingId::SQUEEZED_TEXT;
 
 const WORDS: [&str; 16] = [
     "amber", "birch", "cedar", "dune", "ember", "fjord", "grove", "harbor", "iris", "juniper",
@@ -1043,6 +1050,109 @@ fn raw(rng: &mut TestRng) -> Golden {
     Golden::new("14-raw", ROWS, columns)
 }
 
+/// Every form of squeezed numbers: differences from the smallest value and from the value before,
+/// decimals with and without exceptions, bits of floats, decimals of 16 bytes and whole values.
+fn squeezed(rng: &mut TestRng) -> Golden {
+    const ROWS: usize = 1_300;
+    let small = values(ROWS, |_| Value::I16(rng.below(300) as i16 - 150));
+    let wide = values(ROWS, |_| Value::I32(rng.next_u64() as i32));
+    let mut stamp = 800_000_000_000_000;
+    let stamps = values(ROWS, |_| {
+        stamp += 1_000_000 + rng.below(5_000) as i64;
+        Value::Timestamp(stamp)
+    });
+    let ends = values(ROWS, |row| {
+        Value::I64(match row % 400 {
+            0 => i64::MIN,
+            1 => i64::MAX,
+            _ => rng.below(10) as i64,
+        })
+    });
+    let totals = values(ROWS, |_| {
+        Value::Decimal(-(1 << 70) + i128::from(rng.below(1 << 20)))
+    });
+    let prices = values(ROWS, |_| Value::F64(rng.below(100_000) as f64 / 100.0));
+    let odd = values(ROWS, |row| {
+        Value::F64(match row % 101 {
+            0 => f64::NAN,
+            1 => -0.0,
+            2 => f64::from_bits(rng.next_u64()),
+            _ => rng.below(2_000) as f64 / 10.0,
+        })
+    });
+    let bits = values(ROWS, |_| {
+        Value::F64(f64::from_bits(0x3FF0_0000_0000_0000 | rng.next_u64() >> 12))
+    });
+    let volts = values(ROWS, |_| {
+        Value::F32((rng.below(400) as f32 + 3_000.0) / 1_000.0)
+    });
+    let ids = few(rng, ROWS, 40, uuid);
+    let columns = vec![
+        column(ColumnType::I16, E_SQUEEZED, small),
+        column(ColumnType::I32, E_SQUEEZED, wide),
+        column(ColumnType::Timestamp, E_SQUEEZED, stamps),
+        column(ColumnType::I64, E_SQUEEZED, some_null(9, ends)),
+        column(DECIMAL, E_SQUEEZED, totals),
+        column(ColumnType::F64, E_SQUEEZED, prices),
+        column(ColumnType::F64, E_SQUEEZED, some_null(19, odd)),
+        column(ColumnType::F64, E_SQUEEZED, bits),
+        column(ColumnType::F32, E_SQUEEZED, volts),
+        column(ColumnType::Uuid, E_SQUEEZED, ids),
+        column(ColumnType::I32, E_SQUEEZED, values(ROWS, |_| Value::I32(7))),
+    ];
+    let mut golden = Golden::new("15-squeezed", ROWS, columns);
+    golden.temperature = Temperature::Cold;
+    golden
+}
+
+/// Entries that are raw, squeezed numbers, plain or FSST, and squeezed text.
+fn squeezed_dictionary(rng: &mut TestRng) -> Golden {
+    const ROWS: usize = 2_100;
+    let days = few(rng, ROWS, 700, |r| {
+        Value::TimestampTz(700_000_000_000_000 + 86_400_000_000 * r.below(2_000) as i64)
+    });
+    let columns = vec![
+        column(ColumnType::TimestampTz, E_SQUEEZED_DICT, days),
+        column(
+            ColumnType::I32,
+            E_SQUEEZED_DICT,
+            few(rng, ROWS, 3, |r| Value::I32(r.next_u64() as i32)),
+        ),
+        column(
+            ColumnType::F64,
+            E_SQUEEZED_DICT,
+            few(rng, ROWS, 6, |r| Value::F64(f64::from_bits(r.next_u64()))),
+        ),
+        column(
+            DECIMAL,
+            E_SQUEEZED_DICT,
+            few(rng, ROWS, 90, |r| {
+                Value::Decimal(i128::from(r.below(1 << 30)))
+            }),
+        ),
+        column(ColumnType::Uuid, E_SQUEEZED_DICT, few(rng, ROWS, 8, uuid)),
+        column(
+            ColumnType::Text,
+            E_SQUEEZED_DICT,
+            some_null(8, few(rng, ROWS, 16, |r| text(word(r).to_owned()))),
+        ),
+        column(
+            ColumnType::Bytes,
+            E_SQUEEZED_DICT,
+            few(rng, ROWS, 5, |r| bytes(r.bytes(6))),
+        ),
+    ];
+    let mut golden = Golden::new("16-squeezed_dict", ROWS, columns);
+    golden.temperature = Temperature::Cold;
+    golden
+}
+
+fn squeezed_text(rng: &mut TestRng) -> Golden {
+    let mut golden = of_strings("17-squeezed_text", 1_100, E_SQUEEZED_TEXT, rng);
+    golden.temperature = Temperature::Cold;
+    golden
+}
+
 fn mixed_hot(rng: &mut TestRng) -> Golden {
     const ROWS: usize = 1_300;
     let names = values(ROWS, |row| {
@@ -1341,7 +1451,7 @@ fn sealed(rng: &mut TestRng) -> Golden {
 
 /// Every golden block, its rows in the order a block holds them. The same on every call.
 fn goldens() -> Vec<Golden> {
-    let makers: [fn(&mut TestRng) -> Golden; 22] = [
+    let makers: [fn(&mut TestRng) -> Golden; 25] = [
         plain,
         constant,
         bitpack,
@@ -1364,6 +1474,9 @@ fn goldens() -> Vec<Golden> {
         nulls,
         one_row,
         sealed,
+        squeezed,
+        squeezed_dictionary,
+        squeezed_text,
     ];
     let goldens: Vec<Golden> = (1u64..)
         .zip(makers)

@@ -1,8 +1,8 @@
 //! Squeezed batches (`docs/format.md` 6.4): what the encodings of cold blocks store instead of a
 //! packed batch. Up to 1,024 unsigned numbers of the same few bytes each, either as byte planes
 //! (the lowest byte of every number, then the next byte of every number) or one after another,
-//! whichever is smaller. A part that zstd makes smaller is a zstd frame, and any other is stored
-//! as it is.
+//! whichever is smaller. A part that zstd makes smaller is a zstd frame without its magic number,
+//! and any other is stored as it is.
 //!
 //! A packed batch takes the same bits for every number and always holds 1,024 of them. This one
 //! takes less for a byte that is often the same, and holds no padding.
@@ -20,15 +20,19 @@ pub(super) const VALUE_BYTES: usize = 16;
 const HEADER: usize = 2;
 const PLANES: u8 = 0;
 const WHOLE: u8 = 1;
+/// What every zstd frame starts with (RFC 8878 3.1.1). A batch has many small frames, so it leaves
+/// these bytes out.
+const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// Appends a part: a zstd frame where that is smaller, else the bytes themselves. Returns the
 /// size it took.
-fn write_part(part: &[u8], out: &mut Vec<u8>) -> Result<u16> {
+fn write_part(part: &[u8], frame: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<u16> {
     let start = out.len();
-    compress_frame(part, out)?;
-    if out.len() - start >= part.len() {
-        out.truncate(start);
-        out.extend_from_slice(part);
+    frame.clear();
+    compress_frame(part, frame)?;
+    match frame.strip_prefix(&MAGIC) {
+        Some(frame) if frame.len() < part.len() => out.extend_from_slice(frame),
+        _ => out.extend_from_slice(part),
     }
     u16::try_from(out.len() - start)
         .map_err(|_| Error::InvalidArgument("a part of a squeezed batch over 64 KB".into()))
@@ -45,11 +49,11 @@ fn write_parts(
     out.extend_from_slice(&[width as u8, form]);
     let sizes = out.len();
     out.resize(sizes + 2 * count, 0);
-    let mut bytes = Vec::new();
+    let (mut bytes, mut frame) = (Vec::new(), Vec::new());
     for index in 0..count {
         bytes.clear();
         part(index, &mut bytes);
-        let size = write_part(&bytes, out)?.to_le_bytes();
+        let size = write_part(&bytes, &mut frame, out)?.to_le_bytes();
         if let Some(place) = out
             .get_mut(sizes + 2 * index..)
             .and_then(<[u8]>::first_chunk_mut)
@@ -176,7 +180,7 @@ impl<'a> Squeezed<'a> {
         } else {
             self.count * self.width
         };
-        let mut scratch = Vec::new();
+        let (mut frame, mut scratch) = (Vec::new(), Vec::new());
         let mut at = 0;
         for (index, &size) in self.sizes.iter().enumerate() {
             let size = usize::from(u16::from_le_bytes(size));
@@ -184,8 +188,11 @@ impl<'a> Squeezed<'a> {
             if size == whole {
                 take(index, part);
             } else {
+                frame.clear();
+                frame.extend_from_slice(&MAGIC);
+                frame.extend_from_slice(part);
                 scratch.clear();
-                expand_frame(part, whole, &[], &mut scratch)
+                expand_frame(&frame, whole, &[], &mut scratch)
                     .map_err(|error| offset_by(error, HEADER + 2 * self.sizes.len() + at))?;
                 take(index, &scratch);
             }
