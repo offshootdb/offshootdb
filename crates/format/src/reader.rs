@@ -190,8 +190,14 @@ impl Column<'_> {
                 }
             }
             ColumnData::Decimal(numbers) => {
-                let fits = |&number: &i128| self.desc.ty.accepts(&Value::Decimal(number));
-                if !numbers.iter().all(fits) {
+                // As `ColumnType::accepts` says it, with the power of ten taken once.
+                let limit = match self.desc.ty {
+                    ColumnType::Decimal { precision, .. } => {
+                        10u128.checked_pow(u32::from(precision)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                if !numbers.iter().all(|number| number.unsigned_abs() < limit) {
                     return Err(self.corrupt("a decimal past its precision"));
                 }
             }
