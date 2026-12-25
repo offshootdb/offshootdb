@@ -218,8 +218,13 @@ impl Column<'_> {
     }
 }
 
-/// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter.
+/// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter,
+/// which it does wherever it is cut when all of them are ASCII.
 fn is_text(values: &VarBytes) -> bool {
+    if values.bytes.is_ascii() {
+        let len = values.bytes.len();
+        return values.offsets.iter().all(|&offset| offset as usize <= len);
+    }
     std::str::from_utf8(&values.bytes).is_ok_and(|text| {
         values
             .offsets
@@ -323,8 +328,8 @@ fn dictionary_bytes(view: &ColumnView<'_>, batch: usize) -> Result<(usize, usize
         let len = slots.get(index).ok_or_else(no_entry)?;
         bytes = bytes.saturating_add((*len as usize).saturating_mul(factor));
     }
-    // The decoder keeps a slice and a size for each entry, and this kept the lengths.
-    let kept = 32 * count + size_of::<[u32; SLOTS]>() * lengths.len();
+    // The decoder keeps a slice, a size and 17 bytes for each entry, and this kept the lengths.
+    let kept = 56 * count + size_of::<[u32; SLOTS]>() * lengths.len();
     Ok((bytes.min(MAX_BATCH_BYTES), kept))
 }
 

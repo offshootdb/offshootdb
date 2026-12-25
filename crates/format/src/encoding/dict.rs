@@ -374,6 +374,18 @@ fn stored_entries<'a>(entries: &ColumnView<'a>, codes: &[u16]) -> Result<Vec<&'a
     Ok(stored)
 }
 
+/// An entry of at most 16 bytes, expanded once and then copied whole for each row that has it.
+#[derive(Clone, Copy)]
+struct Short {
+    bytes: [u8; SHORT_BYTES],
+    /// 0 while the entry is unknown, and for an empty one, which needs no copy.
+    len: u8,
+}
+
+const SHORT_BYTES: usize = 16;
+/// Over so many entries none is kept: these take 17 KB.
+const SHORT_ENTRIES: usize = 1024;
+
 /// Appends the values of a batch of a column of variable length, a null row empty. Entries are
 /// taken from where they are stored, so the output is the only memory that grows with them.
 fn expand_bytes(
@@ -397,6 +409,16 @@ fn expand_bytes(
     // entry. A null row counts for nothing, whatever its code.
     const UNKNOWN: usize = usize::MAX;
     let mut sizes = vec![UNKNOWN; stored.len()];
+    let unknown = Short {
+        bytes: [0; SHORT_BYTES],
+        len: 0,
+    };
+    let kept = if stored.len() <= SHORT_ENTRIES {
+        stored.len()
+    } else {
+        0
+    };
+    let mut short = vec![unknown; kept];
     let rows = view.batch_rows(batch);
     let mut total = 0;
     for (row, &code) in rows.clone().zip(codes) {
@@ -412,6 +434,17 @@ fn expand_bytes(
                 Some(table) => table.decoded_len(entry, at)?,
                 None => entry.len(),
             };
+            if let Some(short) = short.get_mut(code)
+                && let Some(to) = short.bytes.get_mut(..*size)
+            {
+                match &table {
+                    Some(table) => {
+                        table.expand(entry, to);
+                    }
+                    None => to.copy_from_slice(entry),
+                }
+                short.len = *size as u8;
+            }
         }
         total += *size;
         if total > MAX_BATCH_BYTES {
@@ -430,6 +463,14 @@ fn expand_bytes(
         if !view.is_null(row) {
             let entry = stored.get(usize::from(code)).ok_or_else(missing_row)?;
             let room = values.bytes.get_mut(written..).ok_or_else(missing_row)?;
+            let short = short.get(usize::from(code)).filter(|short| short.len > 0);
+            if let (Some(short), Some(to)) = (short, room.first_chunk_mut()) {
+                // What it writes past the entry is written again by the next one.
+                *to = short.bytes;
+                written += usize::from(short.len);
+                values.offsets.push(written as u32);
+                continue;
+            }
             written += match &table {
                 Some(table) => table.expand(entry, room),
                 None => {
