@@ -1,4 +1,4 @@
-//! Properties of ALP, ALP-RD and the frame of reference of decimals: every value comes back with
+//! Properties of ALP, ALP-RD, squeezed floats and both forms of decimals: every value comes back with
 //! the same bits, one value reads as its batch does, damaged bytes are refused without a panic,
 //! and equal input gives equal bytes.
 
@@ -107,6 +107,10 @@ fn alp() -> &'static dyn Encoding {
 
 fn alprd() -> &'static dyn Encoding {
     by_id(EncodingId::ALP_RD).unwrap()
+}
+
+fn squeezed() -> &'static dyn Encoding {
+    by_id(EncodingId::SQUEEZED).unwrap()
 }
 
 /// The float of the column type nearest to `n / 10^places`, for `n` below 2^24 and at most 10
@@ -271,7 +275,7 @@ fn alp_exceptions(bytes: &[u8]) -> usize {
         .sum()
 }
 
-/// Both float encodings on one kind of values: both types, every row count, no, some and only
+/// The float encodings on one kind of values: both types, every row count, no, some and only
 /// nulls. The estimate of a column is its exact length, and ALP has none when more than half of
 /// the values are exceptions.
 fn kind_comes_back(rng: &mut TestRng, kind: impl Fn(&mut TestRng) -> Kind) {
@@ -288,6 +292,10 @@ fn kind_comes_back(rng: &mut TestRng, kind: impl Fn(&mut TestRng) -> Kind) {
 
                 let bytes = round_trip(rng, alprd(), &input, ty);
                 let estimate = alprd().estimate(&input);
+                assert_eq!(estimate, Some(bytes.len()), "{ty:?} {kind:?}");
+
+                let bytes = round_trip(rng, squeezed(), &input, ty);
+                let estimate = squeezed().estimate(&input);
                 assert_eq!(estimate, Some(bytes.len()), "{ty:?} {kind:?}");
             }
         }
@@ -356,7 +364,7 @@ fn every_edge_comes_back_beside_prices() {
                     other => panic!("not floats: {other:?}"),
                 }
             }
-            for encoding in [alp(), alprd()] {
+            for encoding in [alp(), alprd(), squeezed()] {
                 let bytes = round_trip(&mut rng, encoding, &input, ty);
                 for row in 0..1_500 {
                     reads_one(encoding, &bytes, &input, row);
@@ -373,7 +381,7 @@ fn decode_one_equals_decode_batch_for_every_row() {
         for kind in [Kind::Places(3), Kind::Bits, Kind::Outliers] {
             for ty in FLOATS {
                 let input = floats(&mut rng, ty, kind, 1_100, Nulls::Some);
-                for encoding in [alp(), alprd()] {
+                for encoding in [alp(), alprd(), squeezed()] {
                     let bytes = encoded(encoding, &input);
                     let mut out = ColumnVector::new(ty);
                     for row in 0..input.len() {
@@ -424,6 +432,8 @@ fn decimals(rng: &mut TestRng, precision: u32, rows: usize, nulls: Nulls) -> Col
 fn decimal_comes_back(rng: &mut TestRng, input: &ColumnVector) -> Vec<u8> {
     let bytes = round_trip(rng, &Decimals, input, DECIMAL);
     assert_eq!(decimal::estimate(input), Some(bytes.len()));
+    let small = round_trip(rng, squeezed(), input, DECIMAL);
+    assert_eq!(squeezed().estimate(input), Some(small.len()));
     bytes
 }
 
@@ -477,6 +487,14 @@ fn refused(input: &ColumnVector) {
     assert_eq!(decimal::estimate(input), None);
     let mut out = Vec::new();
     let result = decimal::encode(input, &mut out);
+    assert!(
+        matches!(result, Err(Error::InvalidArgument(_))),
+        "{result:?}"
+    );
+    assert!(out.is_empty());
+
+    assert_eq!(squeezed().estimate(input), None);
+    let result = squeezed().encode(input, &mut out);
     assert!(
         matches!(result, Err(Error::InvalidArgument(_))),
         "{result:?}"
@@ -550,7 +568,7 @@ fn samples(
     static DECIMALS: Decimals = Decimals;
     let mut samples: Vec<(&'static dyn Encoding, ColumnVector, ColumnType)> = Vec::new();
     for ty in FLOATS {
-        for encoding in [alp(), alprd()] {
+        for encoding in [alp(), alprd(), squeezed()] {
             let kind = *rng.pick(&[Kind::Places(2), Kind::Outliers, Kind::Bits]);
             samples.push((encoding, floats(rng, ty, kind, rows, nulls), ty));
         }

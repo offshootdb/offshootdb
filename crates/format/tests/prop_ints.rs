@@ -1,5 +1,6 @@
-//! Properties of encodings 2 to 7: every column comes back bit for bit, by batch and by row, and
-//! broken bytes are refused without a panic. The 128-bit form of encoding 4 is M03-S6's.
+//! Properties of encodings 2 to 7 and of squeezed numbers, 15: every column comes back bit for bit, by batch and by row, and
+//! broken bytes are refused without a panic. The 128-bit forms of encodings 4
+//! and 15 are in `prop_floats.rs`.
 
 use base::{Bitmap, ColumnData, ColumnType, ColumnVector, Error, Value, VarBytes};
 use format::block::EncodingId;
@@ -8,7 +9,7 @@ use format::encoding::column::{
     write_fixed,
 };
 use format::encoding::packed::write_packed;
-use format::encoding::{Encoding, by_id, takes};
+use format::encoding::{Encoding, by_id, cold_only, takes};
 use testkit::{TestRng, for_each_seed};
 
 const TYPES: [ColumnType; 18] = [
@@ -35,13 +36,14 @@ const TYPES: [ColumnType; 18] = [
     ColumnType::BitVector { bits: 20 },
 ];
 
-const ENCODINGS: [EncodingId; 6] = [
+const ENCODINGS: [EncodingId; 7] = [
     EncodingId::CONSTANT,
     EncodingId::BITPACKED,
     EncodingId::FRAME,
     EncodingId::DELTA,
     EncodingId::RUN_LENGTH,
     EncodingId::BOOLEAN,
+    EncodingId::SQUEEZED,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -103,13 +105,14 @@ fn pairs(ids: &[EncodingId]) -> Vec<(EncodingId, ColumnType)> {
         .collect()
 }
 
-/// The types an encoding takes, without the decimals of encoding 4.
+/// The types an encoding takes, without the decimals of encodings 4 and 15.
 fn types_of(id: EncodingId) -> Vec<ColumnType> {
     TYPES
         .into_iter()
         .filter(|&ty| takes(id, StorageClass::of_type(ty).unwrap()))
         .filter(|&ty| {
-            id != EncodingId::FRAME || StorageClass::of_type(ty) != Ok(StorageClass::I128)
+            !matches!(id, EncodingId::FRAME | EncodingId::SQUEEZED)
+                || StorageClass::of_type(ty) != Ok(StorageClass::I128)
         })
         .collect()
 }
@@ -370,11 +373,13 @@ fn round_trip(
     }
 
     // The batches gave the expected values, so a row that does too gives what its batch gives.
-    let chosen: Vec<usize> = if singles == Singles::Every {
+    // A value of a cold encoding takes its whole batch, so few of those are read.
+    let others = if cold_only(id) { 8 } else { 300 };
+    let chosen: Vec<usize> = if singles == Singles::Every && !cold_only(id) {
         (0..rows).collect()
     } else {
         let ends = [0, 1_023, 1_024, rows - 1];
-        let random = (0..300).map(|_| rng.below(rows as u64) as usize);
+        let random = (0..others).map(|_| rng.below(rows as u64) as usize);
         ends.into_iter()
             .chain(random)
             .filter(|&row| row < rows)
@@ -464,6 +469,7 @@ round_trips! {
     delta_columns_come_back, each_row_of_long_delta_columns => DELTA;
     run_length_columns_come_back, each_row_of_long_run_length_columns => RUN_LENGTH;
     boolean_columns_come_back, each_row_of_long_boolean_columns => BOOLEAN;
+    squeezed_columns_come_back, rows_of_long_squeezed_columns => SQUEEZED;
 }
 
 /// A column that the encoding holds, of a shape that suits it.

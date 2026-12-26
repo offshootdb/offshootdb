@@ -9,7 +9,7 @@ use format::encoding::column::{
 };
 use format::encoding::fsst::{compress_one, expand_one};
 use format::encoding::packed::{Packed, SLOTS};
-use format::encoding::{Encoding, by_id};
+use format::encoding::{Encoding, by_id, cold_only};
 use std::collections::BTreeSet;
 use testkit::{TestRng, for_each_seed};
 
@@ -18,9 +18,20 @@ const DICTIONARY: EncodingId = EncodingId::DICTIONARY;
 const FSST: EncodingId = EncodingId::FSST;
 const ZSTD: EncodingId = EncodingId::ZSTD;
 const ZSTD_DICT: EncodingId = EncodingId::ZSTD_DICT;
+const SQUEEZED: EncodingId = EncodingId::SQUEEZED;
+const SQUEEZED_DICT: EncodingId = EncodingId::SQUEEZED_DICT;
+const SQUEEZED_TEXT: EncodingId = EncodingId::SQUEEZED_TEXT;
 
 /// The encodings of variable bytes that this file tests.
-const STRINGS: [EncodingId; 5] = [PLAIN, DICTIONARY, FSST, ZSTD, ZSTD_DICT];
+const STRINGS: [EncodingId; 7] = [
+    PLAIN,
+    DICTIONARY,
+    FSST,
+    ZSTD,
+    ZSTD_DICT,
+    SQUEEZED_DICT,
+    SQUEEZED_TEXT,
+];
 const ROWS: [usize; 5] = [1, 1_023, 1_024, 1_025, 5_000];
 /// The most distinct values of a dictionary.
 const ENTRIES: usize = 4_096;
@@ -132,9 +143,9 @@ fn distinct(values: &[Option<Vec<u8>>]) -> usize {
 }
 
 /// The rows to read one at a time: every one of a short column, else the ends of the batches and
-/// some others. A zstd value takes its whole batch, so few of those are read.
+/// some others. A value of a cold encoding takes its whole batch, so few of those are read.
 fn single_rows(rng: &mut TestRng, id: EncodingId, rows: usize) -> Vec<usize> {
-    let whole_batch = id == ZSTD || id == ZSTD_DICT;
+    let whole_batch = cold_only(id);
     if rows <= 1_100 && !whole_batch {
         return (0..rows).collect();
     }
@@ -158,7 +169,8 @@ fn round_trip(rng: &mut TestRng, id: EncodingId, rows: usize, shape: Shape) {
     let result = encoding(id).encode(&input, &mut bytes);
     // What an encoding refuses.
     let too_few = id == ZSTD_DICT && rows <= SLOTS;
-    let too_many = id == DICTIONARY && distinct(&values) > ENTRIES;
+    let dictionary = id == DICTIONARY || id == SQUEEZED_DICT;
+    let too_many = dictionary && distinct(&values) > ENTRIES;
     if too_few || too_many {
         assert!(
             matches!(result, Err(Error::InvalidArgument(_))),
@@ -177,7 +189,7 @@ fn round_trip(rng: &mut TestRng, id: EncodingId, rows: usize, shape: Shape) {
     let total: usize = values.iter().flatten().map(Vec::len).sum();
     let estimate = encoding(id).estimate(&input);
     match id {
-        DICTIONARY => {
+        DICTIONARY | SQUEEZED_DICT => {
             let applies = 2 * distinct(&values) <= rows;
             assert_eq!(estimate, applies.then_some(bytes.len()), "{at}");
         }
@@ -253,6 +265,38 @@ fn zstd_with_a_dictionary_round_trips() {
     every_shape_and_row_count(ZSTD_DICT);
 }
 
+#[test]
+fn the_squeezed_dictionary_round_trips_bytes() {
+    every_shape_and_row_count(SQUEEZED_DICT);
+}
+
+#[test]
+fn squeezed_text_round_trips() {
+    every_shape_and_row_count(SQUEEZED_TEXT);
+}
+
+/// Why the writer no longer tries encoding 10: its lengths can only be shorter by the few bytes that
+/// a squeezed batch says of itself.
+#[test]
+fn squeezed_text_is_never_much_larger_than_zstd() {
+    for_each_seed(12, |seed| {
+        let mut rng = TestRng::new(seed);
+        for shape in SHAPES {
+            for rows in ROWS {
+                let values = values(&mut rng, rows, shape);
+                let (_, input) = column(&mut rng, &values);
+                let [zstd, squeezed] = [ZSTD, SQUEEZED_TEXT].map(|id| {
+                    let mut bytes = Vec::new();
+                    encoding(id).encode(&input, &mut bytes).unwrap();
+                    bytes.len()
+                });
+                let batches = rows.div_ceil(SLOTS);
+                assert!(squeezed <= zstd + 32 * batches, "{rows} rows of {shape:?}");
+            }
+        }
+    });
+}
+
 /// The other classes of the dictionary, among them every width of a fixed value that has a type.
 const FIXED: [ColumnType; 8] = [
     ColumnType::I16,
@@ -323,8 +367,7 @@ fn fixed_column(rng: &mut TestRng, ty: ColumnType, rows: usize) -> (ColumnVector
     (column, expected)
 }
 
-#[test]
-fn the_dictionary_round_trips_fixed_classes_bit_for_bit() {
+fn fixed_classes_come_back_bit_for_bit(id: EncodingId) {
     for_each_seed(2, |seed| {
         let mut rng = TestRng::new(seed);
         for ty in FIXED {
@@ -333,29 +376,27 @@ fn the_dictionary_round_trips_fixed_classes_bit_for_bit() {
                 let (input, expected) = fixed_column(&mut rng, ty, rows);
                 let at = format!("{ty:?}, {rows} rows");
                 let mut bytes = Vec::new();
-                encoding(DICTIONARY).encode(&input, &mut bytes).unwrap();
+                encoding(id).encode(&input, &mut bytes).unwrap();
                 let mut again = Vec::new();
-                encoding(DICTIONARY).encode(&input, &mut again).unwrap();
+                encoding(id).encode(&input, &mut again).unwrap();
                 assert_eq!(again, bytes, "{at}");
-                if let Some(estimate) = encoding(DICTIONARY).estimate(&input) {
+                if let Some(estimate) = encoding(id).estimate(&input) {
                     assert_eq!(estimate, bytes.len(), "{at}");
                 }
 
-                let view = ColumnView::parse_as(&bytes, DICTIONARY).unwrap();
+                let view = ColumnView::parse_as(&bytes, id).unwrap();
                 let mut out = ColumnVector::new(ty);
                 let mut scratch = Vec::new();
                 for batch in 0..view.batches() {
-                    encoding(DICTIONARY)
-                        .decode_batch(&bytes, batch, &mut out)
-                        .unwrap();
+                    encoding(id).decode_batch(&bytes, batch, &mut out).unwrap();
                     for (i, row) in view.batch_rows(batch).enumerate() {
                         assert_eq!(out.is_null(i), input.is_null(row), "{at}, row {row}");
                         let got = value_bytes(&out.data, i, &mut scratch).unwrap();
                         assert_eq!(got, expected[row], "{at}, row {row}");
                     }
                 }
-                for row in single_rows(&mut rng, DICTIONARY, rows) {
-                    let value = encoding(DICTIONARY).decode_one(&bytes, row as u32).unwrap();
+                for row in single_rows(&mut rng, id, rows) {
+                    let value = encoding(id).decode_one(&bytes, row as u32).unwrap();
                     let want = if input.is_null(row) {
                         Value::Null
                     } else {
@@ -366,6 +407,16 @@ fn the_dictionary_round_trips_fixed_classes_bit_for_bit() {
             }
         }
     });
+}
+
+#[test]
+fn the_dictionary_round_trips_fixed_classes_bit_for_bit() {
+    fixed_classes_come_back_bit_for_bit(DICTIONARY);
+}
+
+#[test]
+fn the_squeezed_dictionary_round_trips_fixed_classes_bit_for_bit() {
+    fixed_classes_come_back_bit_for_bit(SQUEEZED_DICT);
 }
 
 /// The entries of dictionary column data, each as its bytes, and their encoding.
@@ -462,6 +513,36 @@ fn entries_of_bytes_take_the_smaller_of_plain_and_fsst() {
             chosen.insert(nested);
         }
         assert_eq!(chosen, BTreeSet::from([PLAIN, FSST]));
+    });
+}
+
+/// A squeezed dictionary keeps the smallest form of its entries that it may have, and is not larger
+/// than the packed one but for the few bytes that a squeezed batch says of itself.
+#[test]
+fn entries_of_a_squeezed_dictionary_are_squeezed_when_that_is_smaller() {
+    for_each_seed(11, |seed| {
+        let mut rng = TestRng::new(seed);
+        let roles: Vec<Option<Vec<u8>>> = (0..1_200)
+            .map(|_| Some(rng.pick(&[&b"assistant"[..], b"user", b"tool"]).to_vec()))
+            .collect();
+        let (_, texts) = column(&mut rng, &roles);
+        let mut numbers = ColumnVector::new(ColumnType::I64);
+        for _ in 0..3_000 {
+            let day = 700_000_000_000_000 + 86_400_000_000 * rng.below(900) as i64;
+            numbers.push(&Value::I64(day)).unwrap();
+        }
+        for (input, ty, nested) in [
+            (texts, ColumnType::Bytes, SQUEEZED_TEXT),
+            (numbers, ColumnType::I64, SQUEEZED),
+        ] {
+            let (mut packed, mut small) = (Vec::new(), Vec::new());
+            encoding(DICTIONARY).encode(&input, &mut packed).unwrap();
+            encoding(SQUEEZED_DICT).encode(&input, &mut small).unwrap();
+            assert!(small.len() < packed.len(), "{ty:?}");
+            let (squeezed, found) = entries(&small, ty);
+            assert_eq!(found, nested, "{ty:?}");
+            assert_eq!(squeezed, entries(&packed, ty).0, "{ty:?}");
+        }
     });
 }
 

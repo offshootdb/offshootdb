@@ -138,6 +138,7 @@ fn int_encodings(c: &mut Criterion) {
             EncodingId::FRAME,
             EncodingId::DELTA,
             EncodingId::RUN_LENGTH,
+            EncodingId::SQUEEZED,
         ] {
             for data in [&small, &timestamps, &runs] {
                 bench(c, id, type_name, width, data);

@@ -84,6 +84,17 @@ fn lengths(of: &[u32]) -> Vec<u8> {
     out
 }
 
+/// A squeezed batch of `count` zeros in this many planes, each stored as it is
+/// (`docs/format.md` 6.4).
+fn squeezed(planes: u8, count: u16) -> Vec<u8> {
+    let mut out = vec![planes, 0];
+    for _ in 0..planes {
+        out.extend(count.to_le_bytes());
+    }
+    out.resize(out.len() + usize::from(planes) * usize::from(count), 0);
+    out
+}
+
 fn codes(of: &[u16]) -> Vec<u8> {
     let mut out = Vec::new();
     write_packed(of, false, &mut out).unwrap();
@@ -134,6 +145,32 @@ fn frames_that_declare_1_gib() {
     }
 }
 
+/// A frame inside a squeezed batch, there without its magic number, that declares far more than its
+/// part may hold.
+fn parts_that_declare_1_gib() {
+    let huge = frame(0xA0, None, GIB).split_off(4);
+    for (id, head) in [
+        (EncodingId::SQUEEZED, &[0, 255, 255, 0, 0, 0, 0, 0][..]),
+        (EncodingId::SQUEEZED_DICT, &[]),
+    ] {
+        let mut batch = head.to_vec();
+        if id == EncodingId::SQUEEZED {
+            batch.extend(0i64.to_le_bytes());
+        }
+        batch.extend([1, 0]);
+        batch.extend((huge.len() as u16).to_le_bytes());
+        batch.extend_from_slice(&huge);
+        let two = column_data(EncodingId::RAW, ColumnType::I32, 2, &[], &[0; 8]);
+        let shared = if id == EncodingId::SQUEEZED {
+            &[][..]
+        } else {
+            &two
+        };
+        let data = column_data(id, ColumnType::I32, 1024, shared, &batch);
+        both_refused("a part of 1 GiB", id, ColumnType::I32, &data);
+    }
+}
+
 fn lengths_that_add_up_to_1_gib() {
     let each = [MIB as u32; 1024];
     let mut plain = lengths(&each);
@@ -148,6 +185,17 @@ fn lengths_that_add_up_to_1_gib() {
     ] {
         let data = column_data(id, ColumnType::Bytes, 1024, shared, batch);
         both_refused("lengths of 1 GiB", id, ColumnType::Bytes, &data);
+    }
+
+    // Squeezed lengths of 1 MiB and of nearly 2^64 each, in planes that are stored as they are.
+    for (planes, high) in [(3, 0x10), (8, 0xFF)] {
+        let mut batch = squeezed(planes, 1024);
+        let last = batch.len() - 1024;
+        batch[last..].fill(high);
+        batch.extend(frame(0xA0, None, GIB));
+        let id = EncodingId::SQUEEZED_TEXT;
+        let data = column_data(id, ColumnType::Bytes, 1024, &[], &batch);
+        both_refused("squeezed lengths of 1 GiB", id, ColumnType::Bytes, &data);
     }
 
     // FSST: the codes are all there, 2 MiB of them, and decode to 16 MiB.
@@ -224,6 +272,9 @@ fn dictionaries_that_claim_too_much() {
     ] {
         let data = dictionary(ty, &entries, 0);
         both_refused("60,000 entries", EncodingId::DICTIONARY, ty, &data);
+        let id = EncodingId::SQUEEZED_DICT;
+        let data = column_data(id, ty, 1024, &entries, &squeezed(1, 1024));
+        both_refused("60,000 entries, squeezed", id, ty, &data);
     }
     // 60,000 entries that are only claimed: the rows of the prelude of a short column.
     let mut claimed = column_data(EncodingId::RAW, ColumnType::I32, 2, &[], &[0; 8]);
@@ -300,6 +351,7 @@ fn entries_that_no_row_asks_for() {
 #[test]
 fn what_claims_more_than_it_holds_is_refused_without_memory() {
     frames_that_declare_1_gib();
+    parts_that_declare_1_gib();
     lengths_that_add_up_to_1_gib();
     dictionaries_that_claim_too_much();
     entries_that_no_row_asks_for();

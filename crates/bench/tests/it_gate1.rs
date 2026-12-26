@@ -503,6 +503,15 @@ const TYPES: [ColumnType; 9] = [
     ColumnType::Bytes,
 ];
 
+/// The number of a row, mixed (SplitMix64) so that nothing compresses it: the table must fill more
+/// than one block, cold too.
+fn mixed(row: u64) -> u64 {
+    let mut z = row.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 fn values(row: u64) -> Vec<Value> {
     let number = row as i64;
     let word = match row % 500 {
@@ -510,7 +519,8 @@ fn values(row: u64) -> Vec<Value> {
         _ => format!("word-{} of row {row}", row % 50),
     };
     let mut uuid = [0; 16];
-    uuid[..8].copy_from_slice(&row.to_le_bytes());
+    uuid[..8].copy_from_slice(&mixed(row).to_le_bytes());
+    uuid[8..].copy_from_slice(&mixed(!row).to_le_bytes());
     vec![
         Value::I64(number),
         Value::I64(number * 7 % 1_000),
@@ -520,7 +530,7 @@ fn values(row: u64) -> Vec<Value> {
         Value::Decimal(i128::from(number) * 125),
         Value::TimestampTz(820_000_000_000_000 + number * 1_000),
         Value::Uuid(uuid),
-        Value::Bytes(row.to_le_bytes()[..(row % 9) as usize].into()),
+        Value::Bytes(mixed(row).to_le_bytes()[..(row % 9) as usize].into()),
     ]
 }
 

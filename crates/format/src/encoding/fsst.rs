@@ -19,6 +19,7 @@ use crate::encoding::plain::{
     estimate_by_share, missing_row, read_lengths, shared_at, value_at, write_lengths,
 };
 use base::{ColumnVector, Error, Result, Value};
+use kernels::fsst as kernel;
 use std::cmp::Ordering;
 
 /// Encoding 9.
@@ -395,12 +396,22 @@ impl Symbols {
             if len == 0 || usize::from(len) > MAX_SYMBOL_BYTES {
                 return Err(corrupt("a symbol of no or too many bytes", 1 + code as u64));
             }
-            let symbol = rest.get(at..).and_then(|rest| rest.get(..usize::from(len)));
-            *word = word_of(symbol.ok_or_else(short)?);
+            let len_bytes = usize::from(len);
+            let symbols = rest.get(at..).ok_or_else(short)?;
+            *word = match symbols.first_chunk::<8>() {
+                Some(&bytes) => u64::from_le_bytes(bytes) & mask(len_bytes),
+                None => word_of(symbols.get(..len_bytes).ok_or_else(short)?),
+            };
             *kept = len;
             at += usize::from(len);
         }
         Ok((table, 1 + at))
+    }
+
+    /// The table for the values of a whole batch, or for a long one. A single short value is
+    /// expanded with this one, as making the other has a cost of its own.
+    fn for_many(&self) -> Result<kernel::Symbols> {
+        kernel::Symbols::new(&self.words, &self.lens)
     }
 
     fn len_of(&self, code: u8) -> usize {
@@ -428,6 +439,24 @@ impl Symbols {
             }
         }
         Ok(size)
+    }
+
+    /// Checks every code of the values of a batch, and that they decode to no more than a batch
+    /// may hold. `at` is where `codes` starts, for the offset of an error.
+    fn check(&self, codes: &[u8], lengths: &[u32], at: usize) -> Result<()> {
+        let (mut rest, mut total, mut next) = (codes, 0, at);
+        for &len in lengths {
+            let (value, after) = rest
+                .split_at_checked(len as usize)
+                .ok_or_else(missing_row)?;
+            total += self.decoded_len(value, next)?;
+            if total > MAX_BATCH_BYTES {
+                return Err(too_long(at));
+            }
+            rest = after;
+            next += value.len();
+        }
+        Ok(())
     }
 
     /// Writes one value at the start of `out`, which holds at least [`Symbols::decoded_len`]
@@ -553,34 +582,22 @@ impl Encoding for Fsst {
             let rows = view.batch_rows(batch).len();
             let lengths = lengths.get(..rows).unwrap_or_default();
 
-            // Every code is checked and the size is known before memory is taken.
-            let (mut rest, mut total, mut next) = (codes, 0, at);
-            for &len in lengths {
-                let (value, after) = rest
-                    .split_at_checked(len as usize)
-                    .ok_or_else(missing_row)?;
-                total += table.decoded_len(value, next)?;
-                if total > MAX_BATCH_BYTES {
-                    return Err(too_long(at));
-                }
-                rest = after;
-                next += value.len();
+            // So many codes may stand for more than a batch may hold, so their size is taken
+            // first. A block of our writer never has them.
+            if codes.len() > MAX_BATCH_BYTES / MAX_SYMBOL_BYTES {
+                table.check(codes, lengths, at)?;
             }
-
+            // One pass over sound codes. It takes at most 8 bytes for each, which is what
+            // `value_bytes` of the reader counts.
+            let symbols = table.for_many()?;
             let values = as_bytes_mut(&mut out.data)?;
-            values.bytes.resize(total, 0);
-            values.offsets.reserve(rows);
-            let (mut rest, mut written) = (codes, 0);
-            for &len in lengths {
-                let (value, after) = rest
-                    .split_at_checked(len as usize)
-                    .ok_or_else(missing_row)?;
-                let room = values.bytes.get_mut(written..).ok_or_else(missing_row)?;
-                written += table.expand(value, room);
-                values.offsets.push(written as u32);
-                rest = after;
+            let (bytes, ends) = (&mut values.bytes, &mut values.offsets);
+            if kernel::expand(&symbols, codes, lengths, MAX_BATCH_BYTES, bytes, ends)? {
+                return view.finish_batch(batch, out);
             }
-            view.finish_batch(batch, out)
+            // For the place of the damage.
+            table.check(codes, lengths, at)?;
+            Err(corrupt("codes that do not expand", at as u64))
         })
     }
 
@@ -627,15 +644,18 @@ pub fn expand_one(bytes: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Result<()>
     }
     let (table, used) = Symbols::parse(bytes)?;
     let codes = bytes.get(used..).unwrap_or_default();
-    if table.decoded_len(codes, used)? != raw_len {
-        return Err(corrupt("codes that decode to another length", used as u64));
+    let (start, mut end) = (out.len(), Vec::new());
+    let codes_len = u32::try_from(codes.len()).map_err(|_| too_long(used))?;
+    let symbols = table.for_many()?;
+    if kernel::expand(&symbols, codes, &[codes_len], raw_len, out, &mut end)?
+        && out.len() - start == raw_len
+    {
+        return Ok(());
     }
-    let start = out.len();
-    out.resize(start + raw_len, 0);
-    if let Some(room) = out.get_mut(start..) {
-        table.expand(codes, room);
-    }
-    Ok(())
+    out.truncate(start);
+    // For the place of a code that cannot be.
+    table.decoded_len(codes, used)?;
+    Err(corrupt("codes that decode to another length", used as u64))
 }
 
 #[cfg(test)]

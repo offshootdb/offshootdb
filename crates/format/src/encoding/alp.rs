@@ -5,7 +5,8 @@
 //! up to five pairs `(e, f)` from a sample of the column, and for each batch the cheapest of them.
 //! Nothing is random, so equal columns give equal bytes.
 //!
-//! [`Float`] and the sample are shared with ALP-RD, encoding 13.
+//! [`Float`] and the sample are shared with ALP-RD, encoding 13, and the pairs and the integers of
+//! a batch with the squeezed numbers of cold blocks, encoding 15.
 
 use crate::block::{EncodingId, corrupt, offset_by, round8};
 use crate::encoding::Encoding;
@@ -218,7 +219,7 @@ pub(crate) struct Scale<T> {
 
 impl<T: Float> Scale<T> {
     /// `None` when `f` is above `e` or `e` is past the tables.
-    fn new(e: u8, f: u8) -> Option<Scale<T>> {
+    pub(super) fn new(e: u8, f: u8) -> Option<Scale<T>> {
         if f > e {
             return None;
         }
@@ -237,6 +238,17 @@ impl<T: Float> Scale<T> {
     fn decode(&self, d: T::Lane) -> T {
         T::from_integer(d, self.factor, self.inverse)
     }
+
+    /// The value of an integer, of which the float's own width counts.
+    pub(super) fn value_of(&self, d: i64) -> T {
+        self.decode(T::Lane::from_u64(d as u64))
+    }
+}
+
+/// The integer in a lane as a signed number.
+pub(super) fn as_signed<L: Lane>(d: L) -> i64 {
+    let above = 64 - u32::from(L::BITS);
+    (d.to_u64() << above) as i64 >> above
 }
 
 /// Up to `count` numbers below `len`, evenly spaced from 0: all of them when there are no more.
@@ -300,7 +312,7 @@ fn every_scale<T: Float>() -> impl Iterator<Item = Scale<T>> {
 
 /// The pairs that are cheapest for the most batches of the sample, at most 5: the most wins
 /// first, then the larger `e`, then the larger `f`.
-fn kept_scales<T: Float>(values: &[T]) -> Vec<Scale<T>> {
+pub(super) fn kept_scales<T: Float>(values: &[T]) -> Vec<Scale<T>> {
     let mut wins: Vec<(usize, Scale<T>)> = Vec::new();
     for sample in column_sample(values) {
         let Some(best) = cheapest(&sample, every_scale()) else {
@@ -319,16 +331,16 @@ fn kept_scales<T: Float>(values: &[T]) -> Vec<Scale<T>> {
 }
 
 /// One batch, ready to be written.
-struct Encoded<L> {
-    e: u8,
-    f: u8,
-    integers: Vec<L>,
+pub(super) struct Encoded<L> {
+    pub(super) e: u8,
+    pub(super) f: u8,
+    pub(super) integers: Vec<L>,
     /// The position and the bits of each value that has no integer.
-    exceptions: Vec<(u16, u64)>,
+    pub(super) exceptions: Vec<(u16, u64)>,
 }
 
 /// Encodes 1 to 1,024 values with the cheapest of the kept pairs.
-fn encode_batch<T: Float>(values: &[T], kept: &[Scale<T>]) -> Result<Encoded<T::Lane>> {
+pub(super) fn encode_batch<T: Float>(values: &[T], kept: &[Scale<T>]) -> Result<Encoded<T::Lane>> {
     let scale = cheapest(&batch_sample(values), kept.iter().copied())
         .ok_or_else(|| Error::InvalidArgument("an ALP batch without values".into()))?;
     // What the slot of an exception holds: the first integer of the batch, or 0.

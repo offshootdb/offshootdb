@@ -6,7 +6,7 @@
 //! [`ColumnView::finish_batch`], all inside [`decode_or_clear`].
 
 use crate::block::{EncodingId, MAX_BATCH_BYTES, MAX_FIXED_VALUE_BYTES, MAX_ROWS, corrupt, round8};
-use crate::encoding;
+use crate::encoding::{self, Encoding};
 use base::{
     BATCH_ROWS, Bitmap, ColumnData, ColumnType, ColumnVector, Error, Interval, Result, Value,
     VarBytes,
@@ -442,15 +442,30 @@ fn zero_nulls<T: Copy + Default>(values: &mut [T], width: usize, validity: &Bitm
     if width == 0 {
         return;
     }
-    for (row, entries) in values.chunks_exact_mut(width).enumerate() {
-        if !validity.get(row) {
-            entries.fill(T::default());
+    // Few rows are null, so only they are visited.
+    let words = values.chunks_mut(width * 64).zip(validity.words());
+    for (values, &present) in words {
+        let mut absent = !present;
+        while absent != 0 {
+            let row = absent.trailing_zeros() as usize;
+            absent &= absent - 1;
+            if let Some(entries) = values.get_mut(row * width..(row + 1) * width) {
+                entries.fill(T::default());
+            }
         }
     }
 }
 
 /// Makes the value of each null row empty.
 fn empty_nulls(values: &mut VarBytes, validity: &Bitmap) -> Result<()> {
+    // Our writer stores nothing for a null row, so there is most often nothing to move.
+    let ends = values.offsets.iter().zip(values.offsets.iter().skip(1));
+    if ends
+        .enumerate()
+        .all(|(row, (from, to))| from == to || validity.get(row))
+    {
+        return Ok(());
+    }
     let mut emptied = VarBytes::new();
     for row in 0..values.len() {
         let value = if validity.get(row) {
@@ -508,6 +523,38 @@ pub fn decode_or_clear(
         out.clear();
     }
     result
+}
+
+/// A column type of a storage class, for a column that is only used inside this crate.
+pub(super) fn type_of(class: StorageClass) -> ColumnType {
+    match class {
+        StorageClass::Bit => ColumnType::Bool,
+        StorageClass::I16 => ColumnType::I16,
+        StorageClass::I32 => ColumnType::I32,
+        StorageClass::I64 => ColumnType::I64,
+        StorageClass::I128 => ColumnType::Decimal {
+            precision: 38,
+            scale: 0,
+        },
+        StorageClass::F32 => ColumnType::F32,
+        StorageClass::F64 => ColumnType::F64,
+        StorageClass::Bytes => ColumnType::Bytes,
+        StorageClass::Fixed(width) => ColumnType::BitVector { bits: 8 * width },
+    }
+}
+
+/// One value of an encoding that cannot give one alone, for `decode_one`: its batch is decoded.
+pub(super) fn one_of_batch(encoding: &dyn Encoding, data: &[u8], row: u32) -> Result<Value> {
+    let view = ColumnView::parse_as(data, encoding.id())?;
+    let (batch, index) = view.locate(row)?;
+    if view.is_null(row as usize) {
+        return Ok(Value::Null);
+    }
+    let mut values = ColumnVector::new(type_of(view.class()));
+    encoding.decode_batch(data, batch, &mut values)?;
+    let mut scratch = Vec::new();
+    let bytes = value_bytes(&values.data, index, &mut scratch)?;
+    storage_value(view.class(), bytes, view.batch_offset(batch))
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -678,6 +725,25 @@ impl<'a> ColumnView<'a> {
         Bitmap::from_words(words, self.rows).map(Some)
     }
 
+    /// The validity of the rows of one batch, `None` when none of them is null.
+    fn batch_validity(&self, batch: usize) -> Result<Option<Bitmap>> {
+        if self.nulls == 0 {
+            return Ok(None);
+        }
+        // A batch starts on a whole word, as 1,024 rows are 16 of them, and the bits behind the
+        // last row are zero.
+        const _: () = assert!(BATCH_ROWS.is_multiple_of(64));
+        let rows = self.batch_rows(batch);
+        let words = self.validity.as_chunks().0.get(rows.start / 64..);
+        let words = words.unwrap_or_default().iter();
+        let words: Vec<u64> = words
+            .take(rows.len().div_ceil(64))
+            .map(|&word| u64::from_le_bytes(word))
+            .collect();
+        let present = Bitmap::from_words(words, rows.len())?;
+        Ok((present.count_present() < rows.len()).then_some(present))
+    }
+
     /// The shared part, as the encoding wrote it.
     pub fn shared(&self) -> &'a [u8] {
         hand_out(self.shared);
@@ -742,13 +808,9 @@ impl<'a> ColumnView<'a> {
             ));
         }
         out.validity = None;
-        if rows.clone().all(|row| !self.is_null(row)) {
+        let Some(present) = self.batch_validity(batch)? else {
             return Ok(());
-        }
-        let mut present = Bitmap::new();
-        for row in rows {
-            present.push(!self.is_null(row));
-        }
+        };
         match &mut out.data {
             ColumnData::Bool(v) => zero_nulls(v, 1, &present),
             ColumnData::I16(v) => zero_nulls(v, 1, &present),
@@ -1111,7 +1173,7 @@ mod tests {
         }
         let longer = parse(&|b| b.push(0));
         assert!(matches!(longer, Error::Corrupt { .. }), "{longer}");
-        let unknown = parse(&|b| b[0] = 15);
+        let unknown = parse(&|b| b[0] = 18);
         assert!(matches!(unknown, Error::NotSupported(_)), "{unknown}");
         let flag = parse(&|b| b[3] |= 2);
         assert!(matches!(flag, Error::NotSupported(_)), "{flag}");
@@ -1232,6 +1294,92 @@ mod tests {
 
         let whole = ColumnVector::new(ColumnType::I32);
         assert!(matches!(fill_nulls(&whole), Ok(Cow::Borrowed(_))));
+    }
+
+    #[test]
+    fn a_batch_gets_the_nulls_of_its_own_rows() {
+        // Batches of 1,024, 1,024 and 452 rows, which is no whole number of words. The second
+        // has no null; the others have one in their first and in their last row.
+        let absent = [0, 63, 64, 1_023, 2_048, 2_499];
+        let present = Bitmap::from_words(
+            (0..2_500usize.div_ceil(64))
+                .map(|word| {
+                    let rows = (64 * word..64 * (word + 1)).zip(0..);
+                    rows.filter(|(row, _)| *row < 2_500 && !absent.contains(row))
+                        .fold(0, |bits, (_, bit)| bits | 1 << bit)
+                })
+                .collect(),
+            2_500,
+        );
+        let present = present.unwrap();
+        let mut texts = VarBytes::new();
+        (0..2_500).for_each(|row| texts.push(format!("v{row}").as_bytes()).unwrap());
+        let columns = [
+            ColumnData::I64((1..=2_500).collect()),
+            ColumnData::HalfVector {
+                dims: 3,
+                values: vec![7; 7_500],
+            },
+            ColumnData::Text(texts),
+        ];
+        for data in columns {
+            let column = ColumnVector {
+                data,
+                validity: Some(present.clone()),
+            };
+            let mut bytes = Vec::new();
+            let text = matches!(column.data, ColumnData::Text(_));
+            let encoding = if text {
+                EncodingId::PLAIN
+            } else {
+                EncodingId::RAW
+            };
+            let mut builder = ColumnBuilder::new(&mut bytes, encoding, &column).unwrap();
+            for _ in 0..builder.batches() {
+                builder.batch().push(0);
+            }
+            builder.finish().unwrap();
+            let view = ColumnView::parse(&bytes).unwrap();
+            for batch in 0..view.batches() {
+                // What a decoder that knows nothing of nulls leaves in the null rows.
+                let rows = view.batch_rows(batch);
+                let mut out = ColumnVector::new(ColumnType::I64);
+                match (&column.data, &mut out.data) {
+                    (ColumnData::I64(v), ColumnData::I64(to)) => {
+                        to.extend_from_slice(&v[rows.clone()]);
+                    }
+                    (ColumnData::HalfVector { dims, values }, to) => {
+                        *to = ColumnData::HalfVector {
+                            dims: *dims,
+                            values: values[3 * rows.start..3 * rows.end].to_vec(),
+                        };
+                    }
+                    (ColumnData::Text(v), to) => {
+                        let mut part = VarBytes::new();
+                        rows.clone()
+                            .for_each(|r| part.push(v.get(r).unwrap()).unwrap());
+                        *to = ColumnData::Text(part);
+                    }
+                    _ => unreachable!(),
+                }
+                view.finish_batch(batch, &mut out).unwrap();
+                assert_eq!(out.validity.is_none(), batch == 1);
+                for row in rows.clone() {
+                    let (at, null) = (row - rows.start, absent.contains(&row));
+                    assert_eq!(out.is_null(at), null, "row {row}");
+                    let kept = match &out.data {
+                        ColumnData::I64(v) => v[at] == if null { 0 } else { row as i64 + 1 },
+                        ColumnData::HalfVector { values, .. } => {
+                            values[3 * at..3 * at + 3] == [if null { 0 } else { 7 }; 3]
+                        }
+                        ColumnData::Text(v) if null => v.get(at) == Some(b""),
+                        ColumnData::Text(v) => v.get(at) == Some(format!("v{row}").as_bytes()),
+                        _ => unreachable!(),
+                    };
+                    assert!(kept, "row {row}");
+                }
+            }
+        }
     }
 
     #[test]

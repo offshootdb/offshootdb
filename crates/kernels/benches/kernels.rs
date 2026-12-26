@@ -3,7 +3,8 @@
 //! `cargo xtask bench` compares it with an earlier run.
 //!
 //! `kernel_unpack` and `kernel_delta` count bytes of output, `kernel_filter` values compared and
-//! `kernel_keycmp` bytes compared, or pairs for the mixed one.
+//! `kernel_keycmp` bytes compared, or pairs for the mixed one. `kernel_fsst` codes,
+//! `kernel_utf8` bytes.
 
 use criterion::measurement::WallTime;
 use criterion::{
@@ -11,7 +12,7 @@ use criterion::{
 };
 use kernels::filter::{self, CmpOp, Comparable, WORDS};
 use kernels::unpack::{self, Lane, VALUES};
-use kernels::{delta, keycmp};
+use kernels::{delta, fsst, keycmp, utf8};
 use std::hint::black_box;
 use std::time::Duration;
 use testkit::TestRng;
@@ -182,12 +183,84 @@ fn kernel_keycmp(c: &mut Criterion) {
     group.finish();
 }
 
+/// Text-like codes: symbols of mostly 1 to 3 bytes, and one code in `every` an escape.
+fn kernel_fsst(c: &mut Criterion) {
+    let mut group = c.benchmark_group("kernel_fsst");
+    let mut rng = TestRng::new(SEED);
+    let (mut words, mut lens) = ([0; 256], [0; 256]);
+    for (word, len) in words.iter_mut().zip(&mut lens) {
+        *word = rng.next_u64();
+        *len = [1, 1, 2, 2, 2, 2, 3, 4][rng.below(8) as usize];
+    }
+    let symbols = fsst::Symbols::new(&words, &lens).unwrap();
+    for (name, every, len) in [
+        ("escapes_1_in_7", 7, 200),
+        ("escapes_1_in_30", 30, 200),
+        ("short_values", 30, 10),
+    ] {
+        let (mut codes, mut lengths) = (Vec::new(), Vec::new());
+        while codes.len() < 32 << 10 {
+            let start = codes.len();
+            while codes.len() - start < len {
+                if rng.below(every) == 0 {
+                    codes.push(fsst::ESCAPE);
+                }
+                codes.push(rng.below(255) as u8);
+            }
+            lengths.push((codes.len() - start) as u32);
+        }
+        group.throughput(Throughput::Elements(codes.len() as u64));
+        for version in fsst::versions() {
+            group.bench_function(BenchmarkId::new(version.name(), name), |bench| {
+                let (mut bytes, mut ends) = (Vec::new(), Vec::new());
+                bench.iter(|| {
+                    bytes.clear();
+                    ends.clear();
+                    let codes = black_box(codes.as_slice());
+                    version
+                        .expand(&symbols, codes, &lengths, 1 << 20, &mut bytes, &mut ends)
+                        .unwrap();
+                    black_box((&bytes, &ends));
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+/// 32 KB of text: one letter in `every` has two or three bytes.
+fn kernel_utf8(c: &mut Criterion) {
+    let mut group = c.benchmark_group("kernel_utf8");
+    let mut rng = TestRng::new(SEED);
+    for (name, every) in [
+        ("ascii", u64::MAX),
+        ("1_in_50", 50),
+        ("1_in_5", 5),
+        ("all", 1),
+    ] {
+        let mut text = String::new();
+        while text.len() < 32 << 10 {
+            text.push(match rng.below(every) {
+                0 => *rng.pick(&['\u{E9}', '\u{44F}', '\u{20AC}', '\u{8A9E}']),
+                _ => *rng.pick(&['a', 'e', ' ', 't', 'n']),
+            });
+        }
+        group.throughput(Throughput::Bytes(text.len() as u64));
+        for version in utf8::versions() {
+            group.bench_function(BenchmarkId::new(version.name(), name), |bench| {
+                bench.iter(|| version.is_utf8(black_box(text.as_bytes())));
+            });
+        }
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     // A kernel runs in under ten microseconds, so two seconds hold hundreds of thousands of runs.
     config = Criterion::default()
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(2));
-    targets = kernel_unpack, kernel_delta, kernel_filter, kernel_keycmp
+    targets = kernel_unpack, kernel_delta, kernel_filter, kernel_keycmp, kernel_fsst, kernel_utf8
 }
 criterion_main!(benches);
