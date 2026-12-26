@@ -30,7 +30,7 @@ use base::numeric::order_part;
 use base::{
     BranchId, ColumnData, ColumnId, ColumnType, ColumnVector, Error, Result, Seq, Value, VarBytes,
 };
-use kernels::keycmp;
+use kernels::{keycmp, utf8};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -190,8 +190,14 @@ impl Column<'_> {
                 }
             }
             ColumnData::Decimal(numbers) => {
-                let fits = |&number: &i128| self.desc.ty.accepts(&Value::Decimal(number));
-                if !numbers.iter().all(fits) {
+                // As `ColumnType::accepts` says it, with the power of ten taken once.
+                let limit = match self.desc.ty {
+                    ColumnType::Decimal { precision, .. } => {
+                        10u128.checked_pow(u32::from(precision)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                if !numbers.iter().all(|number| number.unsigned_abs() < limit) {
                     return Err(self.corrupt("a decimal past its precision"));
                 }
             }
@@ -212,14 +218,19 @@ impl Column<'_> {
     }
 }
 
-/// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter.
+/// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter,
+/// which it does wherever it is cut when all of them are ASCII.
 fn is_text(values: &VarBytes) -> bool {
-    std::str::from_utf8(&values.bytes).is_ok_and(|text| {
-        values
-            .offsets
-            .iter()
-            .all(|&offset| text.is_char_boundary(offset as usize))
-    })
+    let (bytes, mut offsets) = (&values.bytes, values.offsets.iter());
+    if bytes.is_ascii() {
+        return offsets.all(|&offset| offset as usize <= bytes.len());
+    }
+    // As `str::is_char_boundary` says it: the end, or a byte that no letter goes on with.
+    let starts = |offset: usize| match bytes.get(offset) {
+        Some(&byte) => !(0x80..0xC0).contains(&byte),
+        None => offset == bytes.len(),
+    };
+    utf8::is_utf8(bytes) && offsets.all(|&offset| starts(offset as usize))
 }
 
 fn needs_source() -> Error {
@@ -317,8 +328,8 @@ fn dictionary_bytes(view: &ColumnView<'_>, batch: usize) -> Result<(usize, usize
         let len = slots.get(index).ok_or_else(no_entry)?;
         bytes = bytes.saturating_add((*len as usize).saturating_mul(factor));
     }
-    // The decoder keeps a slice and a size for each entry, and this kept the lengths.
-    let kept = 32 * count + size_of::<[u32; SLOTS]>() * lengths.len();
+    // The decoder keeps a slice, a size and 17 bytes for each entry, and this kept the lengths.
+    let kept = 56 * count + size_of::<[u32; SLOTS]>() * lengths.len();
     Ok((bytes.min(MAX_BATCH_BYTES), kept))
 }
 
@@ -709,10 +720,14 @@ impl<'a> BlockReader<'a> {
         }
         let source = self.long_values.ok_or_else(needs_source)?;
 
-        // The memory grows with what the source gives, not with what the table says.
-        let held = as_bytes(&out.data)?;
-        let mut whole = VarBytes::new();
-        whole.offsets.reserve(rows);
+        // The values are put together where the batch was, whose memory a caller that decodes
+        // many batches has already paid for. It grows with what the source gives, not with what
+        // the table says.
+        let present = out.validity.clone();
+        let is_null = |row| present.as_ref().is_some_and(|present| !present.get(row));
+        let whole = as_bytes_mut(&mut out.data)?;
+        let held = whole.clone();
+        whole.clear();
         let mut value = Vec::new();
         for row in 0..rows {
             let stand_in = held
@@ -720,7 +735,7 @@ impl<'a> BlockReader<'a> {
                 .ok_or_else(|| column.corrupt("a batch with too few values"))?;
             match here.next_if(|&&(long, _)| long as usize == first + row) {
                 Some((_, at)) => {
-                    if out.is_null(row) || !stand_in.is_empty() {
+                    if is_null(row) || !stand_in.is_empty() {
                         return Err(column.corrupt("a long value where no empty value stands"));
                     }
                     fetch(source, at, column.at, &mut value)?;
@@ -729,7 +744,6 @@ impl<'a> BlockReader<'a> {
                 None => whole.push(stand_in)?,
             }
         }
-        *as_bytes_mut(&mut out.data)? = whole;
         Ok(())
     }
 
