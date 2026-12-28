@@ -256,23 +256,96 @@ fn no_entry(view: &ColumnView<'_>, batch: usize) -> Error {
     )
 }
 
-/// Entry `index` of entries of a fixed width, straight from their raw batches.
-fn fixed_entry<'a>(entries: &ColumnView<'a>, index: usize, width: usize) -> Result<&'a [u8]> {
-    let batch = index / BATCH_ROWS;
+/// One raw batch of entries of a fixed width.
+fn fixed_batch<'a>(entries: &ColumnView<'a>, batch: usize, width: usize) -> Result<&'a [u8]> {
     let bytes = entries.batch(batch)?;
-    let wrong = || {
-        corrupt(
+    if bytes.len() == entries.batch_rows(batch).len() * width {
+        Ok(bytes)
+    } else {
+        Err(corrupt(
             "a raw batch of another length than its values",
             entries.batch_offset(batch) as u64,
-        )
-    };
-    if bytes.len() != entries.batch_rows(batch).len() * width {
-        return Err(wrong());
+        ))
     }
-    bytes
+}
+
+/// Entry `index` of entries of a fixed width, straight from their raw batches.
+fn fixed_entry<'a>(entries: &ColumnView<'a>, index: usize, width: usize) -> Result<&'a [u8]> {
+    fixed_batch(entries, index / BATCH_ROWS, width)?
         .get(index % BATCH_ROWS * width..)
         .and_then(|rest| rest.get(..width))
-        .ok_or_else(wrong)
+        .ok_or_else(missing_row)
+}
+
+/// The batches that the entries of a dictionary can have.
+const ENTRY_BATCHES: usize = MAX_DICT_ENTRIES.div_ceil(BATCH_ROWS);
+
+/// Appends the values of the codes to `out`, from entries of a fixed width. Every code must be
+/// one of an entry. Only the batches of entries that a code asks for are read.
+fn expand_fixed(
+    entries: &ColumnView<'_>,
+    codes: &[u16],
+    width: usize,
+    out: &mut ColumnVector,
+    at: usize,
+) -> Result<()> {
+    let asked = codes.iter().fold(0u64, |asked, &code| {
+        asked | 1 << (usize::from(code) / BATCH_ROWS % 64)
+    });
+    let mut batches: [&[u8]; ENTRY_BATCHES] = [&[]; ENTRY_BATCHES];
+    for (batch, bytes) in batches.iter_mut().enumerate() {
+        if asked >> batch & 1 == 1 {
+            *bytes = fixed_batch(entries, batch, width)?;
+        }
+    }
+    match width {
+        2 => gather::<2>(&batches, codes, out, at),
+        4 => gather::<4>(&batches, codes, out, at),
+        8 => gather::<8>(&batches, codes, out, at),
+        16 => gather::<16>(&batches, codes, out, at),
+        _ => {
+            let mut bytes = Vec::with_capacity(codes.len() * width);
+            for &code in codes {
+                let (batch, index) = (
+                    usize::from(code) / BATCH_ROWS,
+                    usize::from(code) % BATCH_ROWS,
+                );
+                let entry = batches.get(batch).and_then(|entries| {
+                    let rest = entries.get(index * width..)?;
+                    rest.get(..width)
+                });
+                bytes.extend_from_slice(entry.ok_or_else(missing_row)?);
+            }
+            read_fixed(&mut out.data, &bytes, at)
+        }
+    }
+}
+
+/// [`expand_fixed`] for entries of `W` bytes, which the compiler then copies in one load.
+fn gather<const W: usize>(
+    batches: &[&[u8]; ENTRY_BATCHES],
+    codes: &[u16],
+    out: &mut ColumnVector,
+    at: usize,
+) -> Result<()> {
+    let batches = batches.map(|bytes| bytes.as_chunks::<W>().0);
+    let mut missing = false;
+    let values: Vec<[u8; W]> = codes
+        .iter()
+        .map(|&code| {
+            let (batch, index) = (
+                usize::from(code) / BATCH_ROWS,
+                usize::from(code) % BATCH_ROWS,
+            );
+            let entry = batches.get(batch).and_then(|entries| entries.get(index));
+            missing |= entry.is_none();
+            entry.copied().unwrap_or([0; W])
+        })
+        .collect();
+    if missing {
+        return Err(missing_row());
+    }
+    read_fixed(&mut out.data, values.as_flattened(), at)
 }
 
 /// The entries of variable length as they are stored: the bytes of a plain one, or the codes of
@@ -301,6 +374,18 @@ fn stored_entries<'a>(entries: &ColumnView<'a>, codes: &[u16]) -> Result<Vec<&'a
     Ok(stored)
 }
 
+/// An entry of at most 16 bytes, expanded once and then copied whole for each row that has it.
+#[derive(Clone, Copy)]
+struct Short {
+    bytes: [u8; SHORT_BYTES],
+    /// 0 while the entry is unknown, and for an empty one, which needs no copy.
+    len: u8,
+}
+
+const SHORT_BYTES: usize = 16;
+/// Over so many entries none is kept: these take 17 KB.
+const SHORT_ENTRIES: usize = 1024;
+
 /// Appends the values of a batch of a column of variable length, a null row empty. Entries are
 /// taken from where they are stored, so the output is the only memory that grows with them.
 fn expand_bytes(
@@ -324,6 +409,16 @@ fn expand_bytes(
     // entry. A null row counts for nothing, whatever its code.
     const UNKNOWN: usize = usize::MAX;
     let mut sizes = vec![UNKNOWN; stored.len()];
+    let unknown = Short {
+        bytes: [0; SHORT_BYTES],
+        len: 0,
+    };
+    let kept = if stored.len() <= SHORT_ENTRIES {
+        stored.len()
+    } else {
+        0
+    };
+    let mut short = vec![unknown; kept];
     let rows = view.batch_rows(batch);
     let mut total = 0;
     for (row, &code) in rows.clone().zip(codes) {
@@ -339,6 +434,17 @@ fn expand_bytes(
                 Some(table) => table.decoded_len(entry, at)?,
                 None => entry.len(),
             };
+            if let Some(short) = short.get_mut(code)
+                && let Some(to) = short.bytes.get_mut(..*size)
+            {
+                match &table {
+                    Some(table) => {
+                        table.expand(entry, to);
+                    }
+                    None => to.copy_from_slice(entry),
+                }
+                short.len = *size as u8;
+            }
         }
         total += *size;
         if total > MAX_BATCH_BYTES {
@@ -357,6 +463,14 @@ fn expand_bytes(
         if !view.is_null(row) {
             let entry = stored.get(usize::from(code)).ok_or_else(missing_row)?;
             let room = values.bytes.get_mut(written..).ok_or_else(missing_row)?;
+            let short = short.get(usize::from(code)).filter(|short| short.len > 0);
+            if let (Some(short), Some(to)) = (short, room.first_chunk_mut()) {
+                // What it writes past the entry is written again by the next one.
+                *to = short.bytes;
+                written += usize::from(short.len);
+                values.offsets.push(written as u32);
+                continue;
+            }
             written += match &table {
                 Some(table) => table.expand(entry, room),
                 None => {
@@ -437,11 +551,7 @@ impl Encoding for Dictionary {
             }
             match view.class().stored_width() {
                 Some(width) => {
-                    let mut bytes = Vec::with_capacity(rows * width);
-                    for &code in codes {
-                        bytes.extend_from_slice(fixed_entry(&entries, code.into(), width)?);
-                    }
-                    read_fixed(&mut out.data, &bytes, view.batch_offset(batch))?;
+                    expand_fixed(&entries, codes, width, out, view.batch_offset(batch))?;
                 }
                 None => expand_bytes(&view, batch, codes, out)?,
             }
