@@ -10,7 +10,7 @@ use crate::encoding::alp::{Float, column_sample};
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, column_len, decode_or_clear, fill_nulls,
 };
-use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::packed::{Packed, SLOTS, packed_size, with_slots, write_packed};
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
 use kernels::unpack::Lane;
@@ -289,29 +289,76 @@ impl Column<'_> {
         let parsed = parse::<T::Lane>(&self.view, batch)?;
         let at = self.view.batch_offset(batch);
         let rows = self.view.batch_rows(batch).len();
+        if let Some(rights) = parsed.rights.only_patches() {
+            return self.decode_lefts(&parsed, rights, (rows, at), T::values_mut(data)?);
+        }
         let mut codes = [0u16; SLOTS];
         parsed.codes.unpack(&mut codes)?;
-        let mut rights = [T::Lane::default(); SLOTS];
-        parsed.rights.unpack(&mut rights)?;
-        // The largest code and every bit of the right parts, so that the loop below is plain.
-        let codes = codes.iter().take(rows);
-        let rights = rights.iter().take(rows);
-        self.check_code(codes.clone().copied().max().unwrap_or(0), at)?;
-        self.check_right(rights.clone().fold(0, |all, r| all | r.to_u64()), at)?;
+        let parts = self.parts.map(|part| u64::from(part) << self.p);
         let values = T::values_mut(data)?;
-        values.extend(
-            codes
-                .zip(rights.clone())
-                .map(|(&code, &right)| T::from_bits(self.part(code) << self.p | right.to_u64())),
-        );
-        let mut rights = rights.enumerate();
+        with_slots(|rights: &mut [T::Lane; SLOTS]| {
+            parsed.rights.unpack(rights)?;
+            // The largest code and every bit of the right parts, so that the loop below is plain.
+            let codes = codes.iter().take(rows);
+            let rights = rights.get(..rows).unwrap_or_default();
+            self.check_code(codes.clone().copied().max().unwrap_or(0), at)?;
+            self.check_right(rights.iter().fold(0, |all, r| all | r.to_u64()), at)?;
+            values.extend(codes.zip(rights).map(|(&code, right)| {
+                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
+                T::from_bits(parts.get(place).copied().unwrap_or(0) | right.to_u64())
+            }));
+            for (position, left) in parsed.exceptions.iter() {
+                self.check_left(left, at)?;
+                // A position past the rows of a short batch is a slot that is not read.
+                if let (Some(right), Some(value)) = (rights.get(position), values.get_mut(position))
+                {
+                    *value = T::from_bits(left << self.p | right.to_u64());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// [`Column::decode`] when every right part is 0 but for `rights`, as it is for numbers that
+    /// need few bits: nearly every value is then one of at most eight.
+    fn decode_lefts<T: Float>(
+        &self,
+        parsed: &Parsed<'_, T::Lane>,
+        rights: Patches<'_>,
+        (rows, at): (usize, usize),
+        values: &mut Vec<T>,
+    ) -> Result<()> {
+        let whole = |left: u64| T::from_bits(left << self.p);
+        let parts = self.parts.map(|part| whole(u64::from(part)));
+        let [first, ..] = parts;
+        if let Some(codes) = parsed.codes.only_patches() {
+            values.resize(rows, first);
+            for (position, code) in codes.iter() {
+                if let Some(value) = values.get_mut(position) {
+                    self.check_code(code as u16, at)?;
+                    *value = whole(self.part(code as u16));
+                }
+            }
+        } else {
+            let mut codes = [0u16; SLOTS];
+            parsed.codes.unpack(&mut codes)?;
+            let codes = codes.get(..rows).unwrap_or_default();
+            self.check_code(codes.iter().copied().max().unwrap_or(0), at)?;
+            values.extend(codes.iter().map(|&code| {
+                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
+                parts.get(place).copied().unwrap_or(first)
+            }));
+        }
         for (position, left) in parsed.exceptions.iter() {
             self.check_left(left, at)?;
-            // The positions rise, so one pass over the right parts finds them all. A position
-            // past the rows of a short batch is a slot that is not read.
-            let right = rights.find(|&(row, _)| row == position);
-            if let (Some((_, right)), Some(value)) = (right, values.get_mut(position)) {
-                *value = T::from_bits(left << self.p | right.to_u64());
+            if let Some(value) = values.get_mut(position) {
+                *value = whole(left);
+            }
+        }
+        for (position, right) in rights.iter() {
+            if let Some(value) = values.get_mut(position) {
+                self.check_right(right, at)?;
+                *value = T::from_bits(value.bits() | right);
             }
         }
         Ok(())
@@ -557,5 +604,75 @@ mod tests {
     fn a_code_takes_as_many_bits_as_the_parts_need() {
         let bits: Vec<usize> = (1..=8).map(code_bits).collect();
         assert_eq!(bits, [0, 1, 2, 2, 3, 3, 3, 3]);
+    }
+
+    /// Prices: a few numbers of few bits, now and then one that has bits below the cut, or a left
+    /// part that no code names.
+    fn prices(rows: usize, few: usize) -> Vec<f64> {
+        let common = [0.5, 2.5, 1.0, 3.5, 0.0];
+        let price = |row: usize| match row % 101 {
+            17 => 3.1,
+            40 => 0.3,
+            60 | 61 => 1e9 + (row % 7) as f64,
+            // Not `row % few`: the writer looks at every 32nd row.
+            _ => common[row / 3 % few],
+        };
+        (0..rows).map(price).collect()
+    }
+
+    #[test]
+    fn right_parts_that_take_no_bits_come_back() {
+        for (rows, few) in [
+            (1, 1),
+            (90, 1),
+            (1_024, 1),
+            (1_024, 2),
+            (1_500, 5),
+            (2_048, 3),
+        ] {
+            let values = prices(rows, few);
+            let mut bytes = Vec::new();
+            AlpRd.encode(&f64s(values.clone()), &mut bytes).unwrap();
+            let view = ColumnView::parse(&bytes).unwrap();
+            let parsed = parse::<u64>(&view, 0).unwrap();
+            let rights = parsed.rights.only_patches().unwrap();
+            assert_eq!(rights.is_empty(), rows < 18, "{rows}");
+            assert_eq!(
+                parsed.codes.only_patches().is_some(),
+                few == 1,
+                "{rows} {few}"
+            );
+            let mut row = 0;
+            for batch in 0..view.batches() {
+                let mut out = ColumnVector::new(ColumnType::F64);
+                AlpRd.decode_batch(&bytes, batch, &mut out).unwrap();
+                for value in as_f64(&out.data).unwrap() {
+                    assert_eq!(value.to_bits(), values[row].to_bits(), "row {row}");
+                    let one = AlpRd.decode_one(&bytes, row as u32).unwrap();
+                    assert_eq!(one, Value::F64(values[row]), "row {row}");
+                    row += 1;
+                }
+            }
+            assert_eq!(row, rows);
+        }
+    }
+
+    /// Both ways of reading refuse a right part that reaches past the cut.
+    #[test]
+    fn a_right_part_past_the_cut_is_refused_when_right_parts_take_no_bits() {
+        let mut bytes = Vec::new();
+        AlpRd.encode(&f64s(prices(1_024, 2)), &mut bytes).unwrap();
+        let view = ColumnView::parse(&bytes).unwrap();
+        let parsed = parse::<u64>(&view, 0).unwrap();
+        let (row, _) = parsed.rights.only_patches().unwrap().iter().last().unwrap();
+        let exceptions = parsed.exceptions.encoded_len();
+        // The right parts end where the list of the exceptions starts.
+        let last = bytes.len() - exceptions - 1;
+        bytes[last] = 0xFF;
+        let mut out = ColumnVector::new(ColumnType::F64);
+        let error = AlpRd.decode_batch(&bytes, 0, &mut out).unwrap_err();
+        let at = ColumnView::parse(&bytes).unwrap().batch_offset(0) as u64;
+        assert_eq!(error, super::corrupt("a right part wider than the cut", at));
+        assert_eq!(AlpRd.decode_one(&bytes, row as u32), Err(error));
     }
 }
