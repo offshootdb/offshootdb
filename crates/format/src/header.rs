@@ -1527,7 +1527,7 @@ mod tests {
         wrong(entry(1) + 16, &64u32.to_le_bytes(), 268);
 
         not_supported(parse_changed(|b| put(b, name + 6, &0u16.to_le_bytes())));
-        not_supported(parse_changed(|b| put(b, name + 6, &15u16.to_le_bytes())));
+        not_supported(parse_changed(|b| put(b, name + 6, &18u16.to_le_bytes())));
         not_supported(parse_changed(|b| b[name + 28] |= 0x20));
         not_supported(parse_changed(|b| b[name + 31] = 2));
     }

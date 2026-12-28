@@ -266,8 +266,11 @@ fn a_small_dataset_gives_every_metric_of_the_five_questions() {
             assert_eq!(runs_of(record, metric, v.name).len(), 2, "{metric}");
         }
         assert_eq!(runs_of(record, "q1_point_read", v.name).len(), 2);
-        assert!(value(record, "q2_padding_bytes", v.name) > 0.0);
-        assert!(value(record, "q2_cold_padding_bytes", v.name) > 0.0);
+        let hot = value(record, "q2_padding_bytes", v.name);
+        assert!(hot > 0.0);
+        // The encodings of cold blocks store no padding (`docs/format.md` 6.4).
+        let cold = value(record, "q2_cold_padding_bytes", v.name);
+        assert!((0.0..hot / 4.0).contains(&cold), "{cold} cold, {hot} hot");
         let share = value(record, "q2_padding_share", v.name);
         assert!(share > 0.0 && share < 1.0, "{share}");
     }
@@ -292,7 +295,13 @@ fn a_small_dataset_gives_every_metric_of_the_five_questions() {
             }
         }
     }
-    for system in ["hot_zstd", "hot_zstd_dict"] {
+    for system in [
+        "hot_zstd",
+        "hot_zstd_dict",
+        "hot_squeezed",
+        "hot_squeezed_dict",
+        "hot_squeezed_text",
+    ] {
         assert_eq!(value(record, "q4_loss_bytes", system), 0.0);
         assert_eq!(value(record, "q4_chosen", system), 0.0);
     }

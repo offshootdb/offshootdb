@@ -6,7 +6,7 @@
 //! [`ColumnView::finish_batch`], all inside [`decode_or_clear`].
 
 use crate::block::{EncodingId, MAX_BATCH_BYTES, MAX_FIXED_VALUE_BYTES, MAX_ROWS, corrupt, round8};
-use crate::encoding;
+use crate::encoding::{self, Encoding};
 use base::{
     BATCH_ROWS, Bitmap, ColumnData, ColumnType, ColumnVector, Error, Interval, Result, Value,
     VarBytes,
@@ -523,6 +523,38 @@ pub fn decode_or_clear(
         out.clear();
     }
     result
+}
+
+/// A column type of a storage class, for a column that is only used inside this crate.
+pub(super) fn type_of(class: StorageClass) -> ColumnType {
+    match class {
+        StorageClass::Bit => ColumnType::Bool,
+        StorageClass::I16 => ColumnType::I16,
+        StorageClass::I32 => ColumnType::I32,
+        StorageClass::I64 => ColumnType::I64,
+        StorageClass::I128 => ColumnType::Decimal {
+            precision: 38,
+            scale: 0,
+        },
+        StorageClass::F32 => ColumnType::F32,
+        StorageClass::F64 => ColumnType::F64,
+        StorageClass::Bytes => ColumnType::Bytes,
+        StorageClass::Fixed(width) => ColumnType::BitVector { bits: 8 * width },
+    }
+}
+
+/// One value of an encoding that cannot give one alone, for `decode_one`: its batch is decoded.
+pub(super) fn one_of_batch(encoding: &dyn Encoding, data: &[u8], row: u32) -> Result<Value> {
+    let view = ColumnView::parse_as(data, encoding.id())?;
+    let (batch, index) = view.locate(row)?;
+    if view.is_null(row as usize) {
+        return Ok(Value::Null);
+    }
+    let mut values = ColumnVector::new(type_of(view.class()));
+    encoding.decode_batch(data, batch, &mut values)?;
+    let mut scratch = Vec::new();
+    let bytes = value_bytes(&values.data, index, &mut scratch)?;
+    storage_value(view.class(), bytes, view.batch_offset(batch))
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -1141,7 +1173,7 @@ mod tests {
         }
         let longer = parse(&|b| b.push(0));
         assert!(matches!(longer, Error::Corrupt { .. }), "{longer}");
-        let unknown = parse(&|b| b[0] = 15);
+        let unknown = parse(&|b| b[0] = 18);
         assert!(matches!(unknown, Error::NotSupported(_)), "{unknown}");
         let flag = parse(&|b| b[3] |= 2);
         assert!(matches!(flag, Error::NotSupported(_)), "{flag}");

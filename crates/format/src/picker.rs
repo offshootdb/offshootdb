@@ -22,9 +22,9 @@ const RUN_ROWS: usize = 128;
 const PICKS: usize = 2;
 
 /// The encodings from the one that decodes fastest to the slowest: constant, raw, boolean,
-/// bit-packed, frame of reference, ALP, dictionary, delta, run-length, ALP-RD, FSST, plain, zstd,
-/// zstd with a dictionary.
-const DECODE_ORDER: [EncodingId; 14] = [
+/// bit-packed, frame of reference, ALP, dictionary, delta, run-length, ALP-RD, FSST, plain, the
+/// squeezed ones, zstd, zstd with a dictionary.
+const DECODE_ORDER: [EncodingId; 17] = [
     EncodingId::CONSTANT,
     EncodingId::RAW,
     EncodingId::BOOLEAN,
@@ -37,6 +37,9 @@ const DECODE_ORDER: [EncodingId; 14] = [
     EncodingId::ALP_RD,
     EncodingId::FSST,
     EncodingId::PLAIN,
+    EncodingId::SQUEEZED,
+    EncodingId::SQUEEZED_DICT,
+    EncodingId::SQUEEZED_TEXT,
     EncodingId::ZSTD,
     EncodingId::ZSTD_DICT,
 ];
@@ -223,6 +226,7 @@ pub(crate) fn take(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoding::cold_only;
     use base::{ColumnType, Value};
 
     fn ints(values: impl IntoIterator<Item = i64>) -> ColumnVector {
@@ -331,11 +335,10 @@ mod tests {
             let value = format!("the same long preamble of the sentence, number {row}");
             column.push(&Value::Text(value.into())).unwrap();
         }
-        let zstd = [EncodingId::ZSTD, EncodingId::ZSTD_DICT];
         let hot = pick(&column, Temperature::Hot).unwrap();
-        assert!(hot.iter().all(|id| !zstd.contains(id)), "{hot:?}");
+        assert!(hot.iter().all(|&id| !cold_only(id)), "{hot:?}");
         let cold = pick(&column, Temperature::Cold).unwrap();
-        assert!(cold.iter().any(|id| zstd.contains(id)), "{cold:?}");
+        assert!(cold.iter().any(|&id| cold_only(id)), "{cold:?}");
     }
 
     #[test]

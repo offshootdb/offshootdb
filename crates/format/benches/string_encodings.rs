@@ -20,12 +20,14 @@ const BATCH: usize = 1024;
 /// Four batches: the most rows at which a dictionary takes every kind of value.
 const ROWS: usize = 4 * BATCH;
 
-const ENCODINGS: [EncodingId; 5] = [
+const ENCODINGS: [EncodingId; 7] = [
     EncodingId::PLAIN,
     EncodingId::DICTIONARY,
     EncodingId::FSST,
     EncodingId::ZSTD,
     EncodingId::ZSTD_DICT,
+    EncodingId::SQUEEZED_DICT,
+    EncodingId::SQUEEZED_TEXT,
 ];
 /// The encodings that read one value without the rest of its batch.
 const ONE: [EncodingId; 3] = [EncodingId::PLAIN, EncodingId::DICTIONARY, EncodingId::FSST];

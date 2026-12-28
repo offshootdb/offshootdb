@@ -30,6 +30,8 @@ const INTS: Family = Family {
         EncodingId::BOOLEAN,
         EncodingId::DICTIONARY,
         EncodingId::RAW,
+        EncodingId::SQUEEZED,
+        EncodingId::SQUEEZED_DICT,
     ],
     types: &[
         ColumnType::Bool,
@@ -47,6 +49,9 @@ const STRINGS: Family = Family {
         EncodingId::FSST,
         EncodingId::ZSTD,
         EncodingId::ZSTD_DICT,
+        EncodingId::SQUEEZED,
+        EncodingId::SQUEEZED_DICT,
+        EncodingId::SQUEEZED_TEXT,
     ],
     types: &[
         ColumnType::Text,
@@ -65,6 +70,8 @@ const FLOATS: Family = Family {
         EncodingId::ALP,
         EncodingId::ALP_RD,
         EncodingId::RAW,
+        EncodingId::SQUEEZED,
+        EncodingId::SQUEEZED_DICT,
     ],
     types: &[
         ColumnType::F32,

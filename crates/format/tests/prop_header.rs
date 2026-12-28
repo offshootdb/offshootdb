@@ -515,7 +515,7 @@ fn random_parts(rng: &mut TestRng, shape: Shape) -> BlockParts {
         .enumerate()
         .map(|(index, (id, ty, key_position))| {
             let class = StorageClass::of_type(ty).unwrap();
-            let fitting: Vec<EncodingId> = (1..=14)
+            let fitting: Vec<EncodingId> = (1..=17)
                 .map(EncodingId)
                 .filter(|&encoding| takes(encoding, class))
                 .collect();

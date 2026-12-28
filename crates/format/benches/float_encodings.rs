@@ -117,11 +117,14 @@ fn decimals(rng: &mut TestRng) -> Case {
 fn float_encodings(c: &mut Criterion) {
     let mut group = c.benchmark_group("float_encodings");
     let mut rng = TestRng::new(SEED);
+    let (first, second) = (prices(&mut rng), readings(&mut rng));
     let cases = [
-        doubles("prices", EncodingId::ALP, prices(&mut rng)),
-        doubles("readings", EncodingId::ALP, readings(&mut rng)),
+        doubles("prices", EncodingId::ALP, first.clone()),
+        doubles("readings", EncodingId::ALP, second.clone()),
         doubles("random", EncodingId::ALP_RD, random_doubles(&mut rng)),
         decimals(&mut rng),
+        doubles("prices_squeezed", EncodingId::SQUEEZED, first),
+        doubles("readings_squeezed", EncodingId::SQUEEZED, second),
     ];
     let rows: Vec<u32> = (0..4_096).map(|_| rng.below(ROWS as u64) as u32).collect();
     for case in &cases {
