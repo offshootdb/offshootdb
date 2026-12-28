@@ -4,13 +4,14 @@ Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot d
 
 ## Being worked on
 
-No slice. What comes next depends on your decision about hot text, below.
+- **M03-S15,** on a branch of its own: faster decoding of text without a change to the format. It is not in the plan. The owner asked for it.
+- **Measurements on x86_64:** hot text stored without compression, and why text is slow on Zen 3. They are for your decision about hot text, below.
 
 ## What comes next
 
 1. **Decoding of text.** Numbers are about done. Text is at 1.0 to 2.4 times Parquet on x86_64, depending on the processor, and needs your decision below. The processor of the server, an Intel E-2388G, has not been tried.
 2. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
-3. **Your reading, before any number counts:** the five files in `lab/rivals/`, `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9.
+3. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
 4. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
 
 ## Decisions that wait for you
