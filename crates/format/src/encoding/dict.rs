@@ -549,18 +549,18 @@ fn expand_short(
     } else {
         codes.iter().for_each(|&code| ask(code.into()));
     }
-    let unknown = Short {
-        bytes: [0; SHORT_BYTES],
-        len: 0,
-    };
-    let mut short = vec![unknown; stored.len()];
+    // Texts and lengths stand apart: where a row starts depends on every length in front of it, so
+    // a length must be quick to load.
+    let mut texts = vec![[0; SHORT_BYTES]; stored.len()];
+    let mut lens = vec![0u32; stored.len()];
     let (mut shortest, mut longest) = (SHORT_BYTES, 0);
-    for ((entry, short), _) in stored.iter().zip(&mut short).zip(&asked).filter(|p| *p.1) {
+    let places = texts.iter_mut().zip(&mut lens).zip(&asked);
+    for (entry, ((text, place), _)) in stored.iter().zip(places).filter(|(_, place)| *place.1) {
         let len = match table {
             Some(table) => table.decoded_len(entry, at)?,
             None => entry.len(),
         };
-        let Some(to) = short.bytes.get_mut(..len) else {
+        let Some(to) = text.get_mut(..len) else {
             return Ok(false);
         };
         match table {
@@ -569,54 +569,47 @@ fn expand_short(
             }
             None => to.copy_from_slice(entry),
         }
-        short.len = len as u8;
+        *place = len as u32;
         (shortest, longest) = (shortest.min(len), longest.max(len));
     }
 
-    let values = as_bytes_mut(&mut out.data)?;
-    let entry = |code: u16| short.get(usize::from(code)).copied().unwrap_or(unknown);
+    let VarBytes { offsets, bytes } = as_bytes_mut(&mut out.data)?;
     if (shortest, longest) == (1, 1) {
-        let [first, ..] = entry(0).bytes;
-        let mut letters = [first; SHORT_ENTRIES];
-        for (letter, short) in letters.iter_mut().zip(&short) {
-            [*letter, ..] = short.bytes;
+        let mut letters = [0; SHORT_ENTRIES];
+        for (letter, text) in letters.iter_mut().zip(&texts) {
+            [*letter, ..] = *text;
         }
-        let letter = |code: u16| {
-            let letter = letters.get(usize::from(code) % SHORT_ENTRIES);
-            letter.copied().unwrap_or(first)
-        };
+        let letter = |code: usize| letters.get(code % SHORT_ENTRIES).copied().unwrap_or(0);
         if let Some(patches) = mostly_0 {
-            values.bytes.resize(codes.len(), first);
+            bytes.resize(codes.len(), letter(0));
             for (row, code) in patches.iter() {
-                if let Some(byte) = values.bytes.get_mut(row) {
-                    *byte = letter(code as u16);
+                if let Some(byte) = bytes.get_mut(row) {
+                    *byte = letter(code as usize);
                 }
             }
         } else {
-            values.bytes.extend(codes.iter().map(|&code| letter(code)));
+            bytes.extend(codes.iter().map(|&code| letter(code.into())));
         }
-        values.offsets.extend(1..=codes.len() as u32);
+        offsets.extend(1..=codes.len() as u32);
         return Ok(true);
     }
     let mut end = 0;
-    values.offsets.extend(codes.iter().map(|&code| {
-        end += u32::from(entry(code).len);
+    offsets.extend(codes.iter().map(|&code| {
+        end += lens.get(usize::from(code)).copied().unwrap_or(0);
         end
     }));
-    values.bytes.resize(end as usize, 0);
-    let mut start = 0;
-    for &code in codes {
-        let short = entry(code);
-        let room = values.bytes.get_mut(start..).unwrap_or_default();
+    bytes.resize(end as usize, 0);
+    for (&code, &start) in codes.iter().zip(offsets.iter()) {
+        let text = texts.get(usize::from(code)).ok_or_else(missing_row)?;
+        let room = bytes.get_mut(start as usize..).unwrap_or_default();
         if let Some(to) = room.first_chunk_mut() {
             // What it writes past the entry is written again by the next one.
-            *to = short.bytes;
+            *to = *text;
         } else {
-            for (to, byte) in room.iter_mut().zip(short.bytes).take(short.len.into()) {
+            for (to, &byte) in room.iter_mut().zip(text) {
                 *to = byte;
             }
         }
-        start += usize::from(short.len);
     }
     Ok(true)
 }

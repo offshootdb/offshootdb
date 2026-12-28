@@ -26,6 +26,8 @@ const NO_SYMBOL: u8 = 0x80;
 pub struct Symbols {
     words: [u64; 512],
     lens: [u8; 512],
+    /// Every code below this one has a symbol. At most 255, as the escape has none.
+    dense: u8,
 }
 
 impl Symbols {
@@ -36,6 +38,7 @@ impl Symbols {
         let mut table = Symbols {
             words: [0; 512],
             lens: [NO_SYMBOL; 512],
+            dense: 0,
         };
         let (symbols, literals) = table.words.split_at_mut(256);
         symbols.copy_from_slice(words);
@@ -55,6 +58,9 @@ impl Symbols {
                 *place = len;
             }
         }
+        let known = |len: &&u8| (1..=MAX_SYMBOL_BYTES).contains(&usize::from(**len));
+        let dense = lens.iter().take(usize::from(ESCAPE)).take_while(known);
+        table.dense = dense.count() as u8;
         Ok(table)
     }
 }
