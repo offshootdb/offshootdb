@@ -8,7 +8,7 @@ Every milestone file is written against this file. A name here is final. When a 
 
 ### A1. Layout
 
-The repository is `offshootdb/offshootdb` on GitHub, private until Gate 2 passes. Crate names are neutral. A crate may depend only on crates above it in this list.
+The repository is `offshootdb/offshootdb` on GitHub, public since 26 December 2026 (B25 item 12). Crate names are neutral. A crate may depend only on crates above it in this list.
 
 | Path | Holds | Owner |
 |---|---|---|
@@ -197,7 +197,7 @@ pub struct Metric { pub name: String, pub system: String, pub unit: String, pub 
 - A failure of either opens or updates one issue labelled `nightly`, with the seed or input attached.
 - **"Long runs green"** in a gate checklist means: the last seven long runs were complete and green, each on seeds of its own, the last of them on the frozen commit, and the workflow was green on that commit too. `lab/long-run/run.sh --proof <commit>` checks the first part.
 - **No machine is ever registered as a self-hosted runner,** and nothing scheduled needs a rented one.
-- **Cost of the workflow:** hosted Linux x86_64 cost 0.006 dollars a minute on 24 December 2026, and a free plan included 12 dollars a month. A weekly run is estimated at 2 to 3 dollars once all jobs exist, so at most about 14 dollars a month beside the checks of pull requests. M01-S1 set the limit at 20 dollars.
+- **Cost of the workflow:** hosted Linux x86_64 cost 0.006 dollars a minute on 24 December 2026, and a free plan included 12 dollars a month. A weekly run is estimated at 2 to 3 dollars once all jobs exist, so at most about 14 dollars a month beside the checks of pull requests. M01-S1 set the limit at 20 dollars. Since the repository is public (26 December 2026) these runs are free.
 - `cargo-deny` (`deny.toml`) allows Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 and NCSA (fuzzing only). It bans `rocksdb`, `rusqlite`, `duckdb`, `parquet` and `postgres` everywhere except `crates/bench`.
 
 ### A10. Decisions and documents
@@ -662,6 +662,7 @@ Anything else needs the owner's yes first, with its purpose, licence and size.
 9. **Lab machine:** a rented x86_64 Linux server with local NVMe, only in the windows of A12 (owner, 24 December 2026). An NVIDIA machine is rented twice, in M21-S11 and M22-S3, each time after the tests with the mock have passed, and a virtual machine near Neon's region for some hours in M17-S6. Building stops while a gate is open, as spec section 9 asks. No slice of the next phase starts early.
 10. **BranchBench:** the address in spec section 9 now holds the benchmark's second version. Gate 3 means commit `22dda59ca82da43dc56a2461568fd52a914523a2`. The repository showed no licence on 23 December 2026, so the owner asks its authors for permission first.
 11. **Added to the spec:** realtime for apps and live branches (owner, 24 December 2026). M32 plans them at the end of phase 6, and M33 and M34 build them. No other milestone moves.
+12. **Public repository:** public since 26 December 2026 (owner). Spec section 13 had it private until milestone 2 passes its gate.
 
 ## Part C. Rules every slice follows
 

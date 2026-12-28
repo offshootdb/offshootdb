@@ -1,5 +1,6 @@
 """Reads the milestone files of this plan. Used by check_plan.py and build_page.py. Standard library only."""
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -105,3 +106,36 @@ def load(path):
 
 def load_all():
     return [load(p) for p in sorted(PLAN.glob("M[0-9][0-9]-*.md"))]
+
+
+@dataclass
+class Merged:
+    """A slice whose decision file is on main."""
+    id: str
+    date: str
+    commit: str
+    title: str
+
+
+def git(*args):
+    run = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    return run.stdout if run.returncode == 0 else ""
+
+
+def merged():
+    """The merged slices by id, and the commit and date they were counted at.
+
+    Every slice adds docs/decisions/<slice>.md, so the files on origin/main say what is merged. No list is kept by hand.
+    """
+    main = "origin/main" if git("rev-parse", "--verify", "-q", "origin/main") else "HEAD"
+    found, date, commit = {}, "", ""
+    for line in git("log", "--first-parent", "-m", "--diff-filter=A", "--name-only", "--format=@%cs %h", main, "--", "docs/decisions").splitlines():
+        if line.startswith("@"):
+            date, commit = line[1:].split()
+        elif m := re.fullmatch(r"docs/decisions/(M\d\d-S\d+)\.md", line):
+            title = git("show", f"{main}:{line}").partition("\n")[0].partition(" \u00b7 ")[2]
+            found.setdefault(m.group(1), Merged(m.group(1), date, commit, title.strip()))
+    on_main = set(git("ls-tree", "--name-only", main, "docs/decisions/").split())
+    found = {k: v for k, v in found.items() if f"docs/decisions/{k}.md" in on_main}
+    commit, _, date = git("log", "-1", "--format=%h %cs", main).strip().partition(" ")
+    return found, commit, date

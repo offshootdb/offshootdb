@@ -6,7 +6,7 @@
 **Spec:** sections 2, 3, 9 (Milestone 2 gate) and 11; targets T1, T2, T3, T5 and T6<br>
 **Switches:** none of its own. After a go, M09-S7 turns on by default `experimental.branches`, `experimental.encryption`, `experimental.safe_retries` and `experimental.audit`<br>
 **Reserved ids:** none<br>
-**Goes live when:** the owner records a go at Gate 2 in M09-S6 and M09-S7 is merged. Until then nothing in M10 starts, and the repository stays private.
+**Goes live when:** the owner records a go at Gate 2 in M09-S6 and M09-S7 is merged. Until then nothing in M10 starts.
 
 **One window.** Only M09-S6 needs a server. Everything else is built and tried small on your own computer and in the Linux VM. The runs are estimated at 52 hours, between 35 and 95, in window 2 (contracts A12). Merge nothing into `main` between the first and the last run: all results must come from one commit and one machine. The server's power must be cut from outside, so it needs a real power off, not only a restart.
 
