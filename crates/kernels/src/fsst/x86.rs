@@ -192,11 +192,24 @@ mod avx512 {
         }
         let codes = _mm512_permutexvar_epi8(order, codes);
         let upper = _mm512_movepi8_mask(codes);
-        let mut found = planes.each_ref().map(|&[a, b, c, d]| {
+        // Written out for each plane: a `map` over them is a call that hands the registers over in
+        // memory, and cost a fifth of the whole loop.
+        let look_up = |&[a, b, c, d]: &[__m512i; 4]| {
             let low = _mm512_permutex2var_epi8(a, codes, b);
             let high = _mm512_permutex2var_epi8(c, codes, d);
             _mm512_mask_blend_epi8(upper, low, high)
-        });
+        };
+        let [a, b, c, d, e, f, g, h] = planes;
+        let mut found = [
+            look_up(a),
+            look_up(b),
+            look_up(c),
+            look_up(d),
+            look_up(e),
+            look_up(f),
+            look_up(g),
+            look_up(h),
+        ];
         if literals != 0 {
             let literals = _mm512_permutexvar_epi8(order, _mm512_movm_epi8(literals));
             let literals = _mm512_movepi8_mask(literals);

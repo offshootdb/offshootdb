@@ -44,7 +44,7 @@ const FEWEST_NEW: usize = 8;
 const PIECE_BYTES: usize = 1024;
 /// The places for the candidates of a round, and how many of them may be taken. A sample of
 /// random bytes has more candidates than that, and none that saves anything.
-const PLACES: usize = 1 << 13;
+const PLACES: usize = 1 << 14;
 const MOST_CANDIDATES: usize = PLACES / 4 * 3;
 
 /// The first `len` bytes of a word, `len` being 1 to 8.
