@@ -4,16 +4,19 @@
 //! expands it with two loads, a store and an addition. A writer that gives every byte of its text a
 //! symbol has only such chunks. The others go through [`group`].
 //!
-//! The codes of all values are one stream, so where a value ends is no branch of the loop. Nor
-//! is an escape: whether a code stands behind one is a bit that picks the upper half of the
+//! The codes of all values are one stream, so where a value ends is no branch of the loop, but for
+//! long values, which [`run`] expands one after the other: a branch for each of them costs less than
+//! noting a place for each of their codes. Nor is an escape a branch: whether a code stands behind one is a bit that picks the upper half of the
 //! table. In real text up to one code in seven is an escape, and a branch on each cost more than
 //! everything else (`docs/decisions/M03-S12.md`).
 
-use super::{CHUNK, ESCAPE, Growth, MAX_SYMBOL_BYTES, NO_SYMBOL, Symbols, Table, scalar};
+use super::{CHUNK, ESCAPE, Ends, Growth, MAX_SYMBOL_BYTES, NO_SYMBOL, Symbols, Table, scalar};
 
 /// The codes that are read together.
 const GROUP: usize = 8;
 const GROUPS: usize = CHUNK / GROUP;
+/// Values of so many codes each, on average, are expanded one after the other.
+const LONG_VALUE: usize = 64;
 /// The highest bit of each byte of a word.
 const HIGH: u64 = 0x8080_8080_8080_8080;
 
@@ -24,7 +27,7 @@ pub(super) fn table() -> Table {
     }
 }
 
-fn expand(
+pub(super) fn expand(
     symbols: &Symbols,
     codes: &[u8],
     lengths: &[u32],
@@ -113,7 +116,7 @@ unsafe fn group(
     for (&place, len) in places.iter().zip(lens).take(count) {
         let word = symbols.words.get(place).copied().unwrap_or(0).to_le();
         // SAFETY: `at` is the sum of the lengths of the codes in front of this one. Each is at
-        // most 8, as `Symbols::new` lets in no other length but `NO_SYMBOL`, and a group with
+        // most 8, as `Symbols` holds no other length but `NO_SYMBOL`, and a group with
         // that one was refused above. So `at + 8 <= 8 * count`, which the caller vouches for.
         // The write needs no alignment.
         unsafe { to.add(at).cast::<u64>().write_unaligned(word) };
@@ -122,7 +125,35 @@ unsafe fn group(
     Some(packed)
 }
 
-/// Expands a chunk of codes that all have a symbol. `places` says where each code starts to write,
+/// Expands codes that all have a symbol, and gives where the last one stopped.
+///
+/// # Safety
+/// Every code must be below `symbols.dense`, and `to` valid for writes of 8 bytes for each code,
+/// from `at` on.
+#[allow(unsafe_code)]
+#[inline(always)]
+unsafe fn run(symbols: &Symbols, codes: &[u8], to: *mut u8, mut at: usize) -> usize {
+    let codes = codes.as_ptr_range();
+    let mut from = codes.start;
+    // Not a loop over the slice: the compiler would unroll that one, and a Zen 3 then takes a quarter
+    // longer for each code. No other processor that was tried gains by it.
+    while from < codes.end {
+        // SAFETY: `from` is inside the slice, so the byte can be read, and one behind it is at most
+        // its end.
+        let code = usize::from(unsafe { from.read() });
+        // SAFETY: as above.
+        from = unsafe { from.add(1) };
+        let word = symbols.words.get(code).copied().unwrap_or(0);
+        // SAFETY: the codes in front of this one moved `at` by at most 8 each, as `Symbols` holds no
+        // other length but `NO_SYMBOL`, which no code below `dense` has. So the 8 bytes here are
+        // among those the caller vouches for. The write needs no alignment.
+        unsafe { to.add(at).cast::<u64>().write_unaligned(word.to_le()) };
+        at = at.wrapping_add(usize::from(symbols.lens.get(code).copied().unwrap_or(0)));
+    }
+    at
+}
+
+/// [`run`] for a chunk. `places` says where each code starts to write,
 /// and behind the last one where that ends. A value that ends in the chunk ends at one of them.
 ///
 /// # Safety
@@ -137,13 +168,10 @@ unsafe fn simple(
     mut at: usize,
     places: &mut [u32; CHUNK + 1],
 ) -> usize {
-    let write = |code: usize, at: usize| {
-        let word = symbols.words.get(code).copied().unwrap_or(0);
-        // SAFETY: the codes in front of this one moved `at` by at most 8 each, as `Symbols::new`
-        // lets in no other length but `NO_SYMBOL`, which no code below `dense` has. So the 8 bytes
-        // here are among those the caller vouches for. The write needs no alignment.
-        unsafe { to.add(at).cast::<u64>().write_unaligned(word.to_le()) };
-        at.wrapping_add(usize::from(symbols.lens.get(code).copied().unwrap_or(0)))
+    let write = |code: u8, at: usize| {
+        // SAFETY: as the caller vouches, and the codes in front of this one wrote at most 8 bytes
+        // each.
+        unsafe { run(symbols, &[code], to, at) }
     };
     let (groups, rest) = chunk.as_chunks::<GROUP>();
     let (whole, others) = places.split_at_mut(GROUP * groups.len());
@@ -152,14 +180,14 @@ unsafe fn simple(
         let mut codes = u64::from_le_bytes(*group);
         for place in places {
             *place = at as u32;
-            at = write((codes & 0xFF) as usize, at);
+            at = write(codes as u8, at);
             codes >>= 8;
         }
     }
     let mut others = others.iter_mut();
     for (&code, place) in rest.iter().zip(&mut others) {
         *place = at as u32;
-        at = write(code.into(), at);
+        at = write(code, at);
     }
     if let Some(end) = others.next() {
         *end = at as u32;
@@ -186,10 +214,8 @@ fn stream(
 ) -> Option<()> {
     let base = bytes.len();
     let growth = Growth::of(bytes, codes.len(), most);
-    ends.reserve(lengths.len());
-    let mut lengths = lengths.iter();
-    // Where the next value ends, in codes of this chunk.
-    let mut end = lengths.next().map(|&len| len as usize);
+    let long = codes.len() / LONG_VALUE >= lengths.len();
+    let mut ends = Ends::new(lengths, ends);
     let mut groups = Groups {
         starts: [0; GROUPS + 1],
         lens: [0; GROUPS + 1],
@@ -209,17 +235,27 @@ fn stream(
             // where the one before ends.
             #[allow(unsafe_code)]
             unsafe {
-                at = simple(symbols, chunk, to, at, &mut places);
+                if long {
+                    let mut from = 0;
+                    ends.of_chunk(chunk.len(), |here| {
+                        at = run(symbols, chunk.get(from..here)?, to, at);
+                        from = here;
+                        Some(at)
+                    })?;
+                    at = run(symbols, chunk.get(from..)?, to, at);
+                } else {
+                    at = simple(symbols, chunk, to, at, &mut places);
+                }
                 bytes.set_len(at);
             }
             if at - base > most {
                 return None;
             }
-            while let Some(here) = end.filter(|&end| end <= chunk.len()) {
-                ends.push(places.get(here).copied()?);
-                end = lengths.next().map(|&len| here + len as usize);
+            if !long {
+                ends.of_chunk(chunk.len(), |here| {
+                    places.get(here).map(|&place| place as usize)
+                })?;
             }
-            end = end.map(|end| end - chunk.len());
             continue;
         }
         let (whole, rest) = chunk.as_chunks::<GROUP>();
@@ -253,21 +289,14 @@ fn stream(
         if at - base > most {
             return None;
         }
-        while let Some(here) = end.filter(|&end| end <= chunk.len()) {
+        ends.of_chunk(chunk.len(), |here| {
             // An escape there takes the first code of the next value, or is itself escaped.
             let before = here.checked_sub(1).and_then(|before| chunk.get(before));
             if before == Some(&ESCAPE) {
                 return None;
             }
-            ends.push(groups.start_of(here)? as u32);
-            end = lengths.next().map(|&len| here + len as usize);
-        }
-        end = end.map(|end| end - chunk.len());
+            groups.start_of(here)
+        })?;
     }
-    // Values without a code behind the last chunk, or all of them when there is none.
-    while end == Some(0) {
-        ends.push(bytes.len() as u32);
-        end = lengths.next().map(|&len| len as usize);
-    }
-    end.is_none().then_some(())
+    ends.finish(bytes.len())
 }

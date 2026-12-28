@@ -5,6 +5,7 @@
 
 mod scalar;
 mod word;
+mod x86;
 
 use crate::level;
 use base::{Error, Result};
@@ -21,47 +22,118 @@ const NO_SYMBOL: u8 = 0x80;
 /// A symbol table as the kernel reads it. Place `c` is what code `c` writes, and place `256 + b`
 /// what byte `b` writes behind an escape. The escape itself writes nothing.
 ///
-/// Every length is at most 8 or [`NO_SYMBOL`], which `word.rs` relies on.
+/// Every length is at most 8 or [`NO_SYMBOL`], which `word.rs` relies on. The bytes of a word past
+/// its length are zero, which `x86.rs` relies on for right results, never for memory.
 #[derive(Clone, Debug)]
 pub struct Symbols {
     words: [u64; 512],
     lens: [u8; 512],
     /// Every code below this one has a symbol. At most 255, as the escape has none.
     dense: u8,
+    /// No symbol has a zero byte.
+    no_zeros: bool,
 }
+
+/// The bytes of a word that a symbol of so many bytes has.
+const BYTES_OF: [u64; MAX_SYMBOL_BYTES + 1] = {
+    let mut masks = [0; MAX_SYMBOL_BYTES + 1];
+    let mut len = 1;
+    while len <= MAX_SYMBOL_BYTES {
+        masks[len] = u64::MAX >> (64 - 8 * len);
+        len += 1;
+    }
+    masks
+};
+
+/// The highest bit of the lowest byte of a word that is zero, and maybe of others above it.
+fn zero_bytes(word: u64) -> u64 {
+    word.wrapping_sub(0x0101_0101_0101_0101) & !word & 0x8080_8080_8080_8080
+}
+
+/// A table without a symbol, where the other tables begin.
+static EMPTY: Symbols = {
+    let (mut words, mut lens) = ([0; 512], [NO_SYMBOL; 512]);
+    lens[ESCAPE as usize] = 0;
+    let mut byte = 0;
+    while byte < 256 {
+        words[256 + byte] = byte as u64;
+        lens[256 + byte] = 1;
+        byte += 1;
+    }
+    Symbols {
+        words,
+        lens,
+        dense: 0,
+        no_zeros: true,
+    }
+};
 
 impl Symbols {
     /// The table of these symbols: the bytes of each, the first one lowest in the word, and how
     /// many they are, 0 for a code without a symbol. A symbol of more than 8 bytes is
     /// `InvalidArgument`. What is said of code 255 does not count.
     pub fn new(words: &[u64; 256], lens: &[u8; 256]) -> Result<Symbols> {
-        let mut table = Symbols {
-            words: [0; 512],
-            lens: [NO_SYMBOL; 512],
-            dense: 0,
-        };
-        let (symbols, literals) = table.words.split_at_mut(256);
-        symbols.copy_from_slice(words);
-        for (literal, byte) in literals.iter_mut().zip(0..) {
-            *literal = byte;
-        }
-        let (symbols, literals) = table.lens.split_at_mut(256);
-        literals.fill(1);
-        for (code, (place, &len)) in symbols.iter_mut().zip(lens).enumerate() {
-            if code == usize::from(ESCAPE) {
-                *place = 0;
-            } else if usize::from(len) > MAX_SYMBOL_BYTES {
+        let mut table = EMPTY.clone();
+        let mut zeros = 0;
+        let places = table.words.iter_mut().zip(&mut table.lens);
+        let given = words.iter().zip(lens).take(usize::from(ESCAPE));
+        for ((symbol, place), (&word, &len)) in places.zip(given) {
+            let Some(&bytes) = BYTES_OF.get(usize::from(len)) else {
                 return Err(Error::InvalidArgument(format!(
                     "a symbol of {len} bytes, over the {MAX_SYMBOL_BYTES} of the longest"
                 )));
-            } else if len > 0 {
+            };
+            *symbol = word & bytes;
+            if len > 0 {
                 *place = len;
             }
+            zeros |= zero_bytes(word | !bytes);
         }
-        let known = |len: &&u8| (1..=MAX_SYMBOL_BYTES).contains(&usize::from(**len));
-        let dense = lens.iter().take(usize::from(ESCAPE)).take_while(known);
-        table.dense = dense.count() as u8;
+        table.no_zeros = zeros == 0;
+        let dense = lens.iter().take(usize::from(ESCAPE));
+        table.dense = dense.take_while(|&&len| len > 0).count() as u8;
         Ok(table)
+    }
+
+    /// A table without a symbol.
+    pub fn empty() -> Symbols {
+        EMPTY.clone()
+    }
+
+    /// Puts the symbols that stand one after another at the start of `bytes`, that of code 0 first,
+    /// into this table, which has none, and gives the bytes they take. `lens` says how long each
+    /// is. `None` for over 255 symbols, for one of no or over 8 bytes, and when `bytes` ends inside
+    /// them.
+    ///
+    /// It does what [`Symbols::new`] does, for a table as the format stores it. A batch reads one
+    /// before its first code, which is much of the work for a short batch. So it fills a table that
+    /// stands where it is used, as moving one costs as much as reading it.
+    pub fn read(&mut self, lens: &[u8], bytes: &[u8]) -> Option<usize> {
+        if lens.len() > usize::from(ESCAPE) || self.dense > 0 {
+            return None;
+        }
+        let (mut at, mut zeros) = (0, 0);
+        let places = self.words.iter_mut().zip(&mut self.lens);
+        for ((symbol, place), &len) in places.zip(lens) {
+            let (len_bytes, rest) = (usize::from(len), bytes.get(at..)?);
+            let kept = BYTES_OF.get(len_bytes).copied().filter(|&kept| kept > 0)?;
+            let word = match rest.first_chunk() {
+                Some(&word) => u64::from_le_bytes(word),
+                None => {
+                    let mut word = [0; MAX_SYMBOL_BYTES];
+                    word.get_mut(..len_bytes)?
+                        .copy_from_slice(rest.get(..len_bytes)?);
+                    u64::from_le_bytes(word)
+                }
+            };
+            *symbol = word & kept;
+            *place = len;
+            zeros |= zero_bytes(word | !kept);
+            at += len_bytes;
+        }
+        self.no_zeros = zeros == 0;
+        self.dense = lens.len() as u8;
+        Some(at)
     }
 }
 
@@ -91,7 +163,11 @@ impl Table {
         bytes: &mut Vec<u8>,
         ends: &mut Vec<u32>,
     ) -> Result<bool> {
-        let total: u64 = lengths.iter().map(|&len| u64::from(len)).sum();
+        // No 2^32 lengths fit the memory, so this cannot wrap. A sum that is checked at every step
+        // is no loop for wide registers.
+        let total = lengths
+            .iter()
+            .fold(0u64, |total, &len| total.wrapping_add(u64::from(len)));
         if total != codes.len() as u64 {
             return Err(Error::InvalidArgument(format!(
                 "lengths that add up to {total} for {} codes",
@@ -164,15 +240,87 @@ impl Growth {
     }
 }
 
+/// Where the values end, as the wide versions note it while they go from chunk to chunk.
+///
+/// The ends go straight into the free memory of the vector. A `push` for each would read and write
+/// the length of the vector for each, and for short values that took as long as their codes.
+struct Ends<'a> {
+    lengths: std::slice::Iter<'a, u32>,
+    /// Where the next value ends, in codes from the start of the chunk. [`usize::MAX`] behind the
+    /// last value.
+    next: usize,
+    to: &'a mut Vec<u32>,
+    written: usize,
+}
+
+impl<'a> Ends<'a> {
+    fn new(lengths: &'a [u32], to: &'a mut Vec<u32>) -> Ends<'a> {
+        to.reserve(lengths.len());
+        let mut lengths = lengths.iter();
+        let next = lengths.next().map_or(usize::MAX, |&len| len as usize);
+        Ends {
+            lengths,
+            next,
+            to,
+            written: 0,
+        }
+    }
+
+    /// Notes the ends of the values that end in a chunk of `len` codes. `place` says where in the
+    /// output the code at a place of the chunk starts, or `None` when a value cannot end there.
+    #[inline(always)]
+    fn of_chunk(
+        &mut self,
+        len: usize,
+        mut place: impl FnMut(usize) -> Option<usize>,
+    ) -> Option<()> {
+        let mut next = self.next;
+        let free = self.to.spare_capacity_mut().iter_mut();
+        let mut free = free.skip(self.written);
+        while next <= len {
+            free.next()?.write(place(next)? as u32);
+            self.written += 1;
+            next = match self.lengths.next() {
+                Some(&len) => next.wrapping_add(len as usize),
+                None => usize::MAX,
+            };
+        }
+        self.next = if next == usize::MAX { next } else { next - len };
+        Some(())
+    }
+
+    /// Notes the values without a code behind the last chunk, which end where the output does.
+    /// `None` when a value has codes that no chunk had.
+    fn finish(mut self, end: usize) -> Option<()> {
+        self.of_chunk(0, |_| Some(end))?;
+        if self.next != usize::MAX {
+            return None;
+        }
+        // SAFETY: the first `written` places of the free memory are written, one after another, and
+        // they are within the capacity, as each came from the slice of that memory.
+        #[allow(unsafe_code)]
+        unsafe {
+            self.to.set_len(self.to.len() + self.written);
+        }
+        Some(())
+    }
+}
+
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    vec![scalar::table(), word::table()]
+    [Some(scalar::table()), Some(word::table()), x86::table()]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), Some(word::table())))
+    ACTIVE.get_or_init(|| {
+        let wide = x86::table().unwrap_or_else(word::table);
+        level::choose(scalar::table(), Some(wide))
+    })
 }
 
 #[cfg(test)]
@@ -284,5 +432,30 @@ mod tests {
         let mut lens = [0; 256];
         lens[4] = 9;
         refused(Symbols::new(&[0; 256], &lens).map(|_| true));
+    }
+
+    #[test]
+    fn fsst_reads_a_table_as_the_format_stores_it() {
+        let read = |lens: &[u8], bytes: &[u8]| {
+            let mut table = Symbols::empty();
+            table.read(lens, bytes).map(|used| (table, used))
+        };
+        let (table, used) = read(&[2, 8, 1], b"ababcdefghc").unwrap();
+        let same = symbols();
+        assert_eq!((table.words, table.lens), (same.words, same.lens));
+        assert_eq!((table.dense, table.no_zeros, used), (3, true, 11));
+        // What stands behind the symbols does not count.
+        let (table, used) = read(&[2, 8, 1], b"ababcdefghcABCDEFGHI").unwrap();
+        assert_eq!((table.words, used), (same.words, 11));
+        assert!(!read(&[2], b"a\0").unwrap().0.no_zeros);
+        assert!(read(&[1], b"a\0").unwrap().0.no_zeros);
+        assert_eq!(read(&[], b"").unwrap().1, 0);
+
+        assert!(read(&[2, 8, 1], b"ababcdefgh").is_none(), "short");
+        assert!(read(&[2, 0], b"ababcdefgh").is_none(), "no byte");
+        assert!(read(&[2, 9], b"ababcdefghi").is_none(), "too long");
+        assert!(read(&[1; 255], &[b'a'; 255]).is_some());
+        assert!(read(&[1; 256], &[b'a'; 256]).is_none(), "too many");
+        assert!(symbols().read(&[1], b"a").is_none(), "filled before");
     }
 }
