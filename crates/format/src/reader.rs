@@ -61,6 +61,24 @@ pub struct BlockReader<'a> {
     key: Vec<usize>,
     long_values: Option<&'a dyn LongValues>,
     lookup: RefCell<Lookup>,
+    meta: RefCell<Meta>,
+}
+
+/// The internal columns of the last batch, whose memory the next one uses again.
+struct Meta {
+    branches: ColumnVector,
+    seqs: ColumnVector,
+    operations: ColumnVector,
+}
+
+impl Default for Meta {
+    fn default() -> Meta {
+        Meta {
+            branches: ColumnVector::new(ColumnType::I32),
+            seqs: ColumnVector::new(ColumnType::I64),
+            operations: ColumnVector::new(ColumnType::I16),
+        }
+    }
 }
 
 /// What a lookup writes lookup keys into, kept for the next one.
@@ -420,6 +438,7 @@ impl<'a> BlockReader<'a> {
             key,
             long_values: None,
             lookup: RefCell::default(),
+            meta: RefCell::default(),
         })
     }
 
@@ -431,17 +450,48 @@ impl<'a> BlockReader<'a> {
     pub fn read_meta(&self, batch: usize, out: &mut Vec<RowMeta>) -> Result<()> {
         out.clear();
         self.check_batch(batch)?;
-        let mut branches = ColumnVector::new(ColumnType::I32);
-        let mut seqs = ColumnVector::new(ColumnType::I64);
-        let mut operations = ColumnVector::new(ColumnType::I16);
-        for (place, values) in [
-            (BRANCH_AT, &mut branches),
-            (SEQ_AT, &mut seqs),
-            (OPERATION_AT, &mut operations),
+        let mut kept = self.meta.borrow_mut();
+        let Meta {
+            branches,
+            seqs,
+            operations,
+        } = &mut *kept;
+        let row = (batch * BATCH_ROWS) as u32;
+        let one_branch = self.one_value(BRANCH_AT, row)?;
+        let one_operation = self.one_value(OPERATION_AT, row)?;
+        let all = [
+            (BRANCH_AT, &mut *branches, one_branch.is_some()),
+            (SEQ_AT, &mut *seqs, false),
+            (OPERATION_AT, &mut *operations, one_operation.is_some()),
+        ];
+        for (place, values, known) in all {
+            if !known {
+                let column = self.column(place)?;
+                column.decode_batch(batch, values)?;
+                column.check_values(values)?;
+            }
+        }
+        // Most blocks have one branch, and only rows that were put.
+        if let (Some(Value::I32(branch)), Some(Value::I16(0)), ColumnData::I64(seqs)) =
+            (&one_branch, &one_operation, &seqs.data)
+        {
+            let branch = BranchId(branch.cast_unsigned());
+            out.extend(seqs.iter().map(|&seq| RowMeta {
+                branch,
+                seq: Seq(seq.cast_unsigned()),
+                op: RowOp::Put,
+            }));
+            return Ok(());
+        }
+        for (place, values, known) in [
+            (BRANCH_AT, &mut *branches, one_branch.is_some()),
+            (OPERATION_AT, &mut *operations, one_operation.is_some()),
         ] {
-            let column = self.column(place)?;
-            column.decode_batch(batch, values)?;
-            column.check_values(values)?;
+            if known {
+                let column = self.column(place)?;
+                column.decode_batch(batch, values)?;
+                column.check_values(values)?;
+            }
         }
         let (ColumnData::I32(branches), ColumnData::I64(seqs), ColumnData::I16(operations)) =
             (&branches.data, &seqs.data, &operations.data)
@@ -459,6 +509,17 @@ impl<'a> BlockReader<'a> {
             },
         }));
         Ok(())
+    }
+
+    /// The value of every row of the batch that starts at `row`, when the encoding of the column
+    /// says that there is one.
+    fn one_value(&self, place: usize, row: u32) -> Result<Option<Value>> {
+        let column = self.column(place)?;
+        if column.desc.encoding == EncodingId::CONSTANT {
+            column.decode_one(row).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     /// One batch of one column, as the column's type. A column that the block does not have is

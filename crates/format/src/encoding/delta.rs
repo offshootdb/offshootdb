@@ -12,7 +12,7 @@ use crate::encoding::bitpack::{
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, column_len, decode_or_clear, fill_nulls,
 };
-use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::packed::{Packed, SLOTS, packed_size, with_slots, write_packed};
 use base::{BATCH_ROWS, ColumnVector, Result, Value};
 use kernels::delta;
 use kernels::unpack::Lane;
@@ -134,12 +134,16 @@ fn read_batch<I: Integer>(
     for (lane, base) in bases.iter_mut().enumerate() {
         *base = base_of(bytes, lane);
     }
-    let mut deltas = [I::Lane::default(); SLOTS];
-    packed.unpack(&mut deltas)?;
-    let mut values = [I::Lane::default(); SLOTS];
-    delta::undelta(bases, &deltas, &mut values)?;
     let rows = view.batch_rows(batch).len();
-    I::values_mut(&mut out.data)?.extend(values.iter().take(rows).map(|&v| I::from_lane(v)));
+    let to = I::values_mut(&mut out.data)?;
+    with_slots(|deltas| {
+        packed.unpack(deltas)?;
+        with_slots(|values| {
+            delta::undelta(bases, deltas, values)?;
+            to.extend(values.iter().take(rows).map(|&v| I::from_lane(v)));
+            Ok(())
+        })
+    })?;
     view.finish_batch(batch, out)
 }
 

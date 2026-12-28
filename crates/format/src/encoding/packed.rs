@@ -9,6 +9,8 @@ use crate::block::{corrupt, offset_by};
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{Error, Result};
 use kernels::unpack::{self, Lane};
+use std::any::Any;
+use std::cell::RefCell;
 
 /// The numbers of one packed batch.
 pub const SLOTS: usize = unpack::VALUES;
@@ -19,6 +21,29 @@ const HAS_REFERENCE: u32 = 1;
 const HEADER: usize = 8;
 /// The ranks whose numbers are tried as reference.
 const RANKS: [usize; 3] = [0, 8, 32];
+
+thread_local! {
+    /// Work memory for one batch of numbers, by the width of the lanes. It is kept because clearing
+    /// 8 KB for every batch takes longer than unpacking many of them. At most two of each are in
+    /// use at once, so a thread keeps at most 28 KB.
+    static KEPT: [RefCell<Vec<Box<dyn Any>>>; 3] = const { [const { RefCell::new(Vec::new()) }; 3] };
+}
+
+/// Calls `work` with room for the numbers of a batch, which hold what the last user left there.
+pub(crate) fn with_slots<L: Lane, R>(work: impl FnOnce(&mut [L; SLOTS]) -> R) -> R {
+    let place = usize::from(L::BITS / 32);
+    let kept = KEPT.with(|kept| kept.get(place).and_then(|kept| kept.borrow_mut().pop()));
+    let mut slots = kept
+        .and_then(|kept| kept.downcast().ok())
+        .unwrap_or_else(|| Box::new([L::default(); SLOTS]));
+    let result = work(&mut slots);
+    KEPT.with(|kept| {
+        if let Some(kept) = kept.get(place) {
+            kept.borrow_mut().push(slots);
+        }
+    });
+    result
+}
 
 /// The low `T` bits.
 fn mask<L: Lane>() -> u64 {
@@ -217,6 +242,11 @@ impl<'a, L: Lane> Packed<'a, L> {
 
     pub fn patch_count(&self) -> usize {
         self.patches.len()
+    }
+
+    /// The patches of a batch of width 0: every other number is the reference.
+    pub fn only_patches(&self) -> Option<Patches<'a>> {
+        (self.width == 0).then_some(self.patches)
     }
 
     /// All 1,024 numbers.
