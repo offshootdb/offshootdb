@@ -1,16 +1,14 @@
 # Where we stand
 
-Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot decoding at 3 times the speed of Parquet, is still missed on three of six datasets, once M03-S14 is merged. The three slices left in this phase are yours and need the rented server, so nothing is rented until that rule is met in a rehearsal.
+Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot decoding at 3 times the speed of Parquet, is still missed on three of six datasets. The three slices left in this phase are yours and need the rented server, so nothing is rented until that rule is met in a rehearsal.
 
 ## Being worked on
 
-| Slice | What | Branch |
-|---|---|---|
-| M03-S14 | Faster decoding of numbers and text. Built and tested, not merged yet | `m03-s14` |
+No slice. The next step is a measurement, the first point below.
 
 ## What comes next
 
-1. **Decoding.** Merge M03-S14, then measure on x86_64, the processor Gate 1 runs on: every number so far is from aarch64. After that, what is still below 3.
+1. **Decoding on x86_64.** Gate 1 runs on that processor, and every number so far is from aarch64. An estimate on a hosted machine says which datasets are still below 3 there. Then the work on those, today `oasst1`, `orders` and `toolcalls`.
 2. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
 3. **Your reading, before any number counts:** the five files in `lab/rivals/`, `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9.
 4. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
@@ -39,5 +37,5 @@ The fourth rule, one row from a hot block in under 20 microseconds at p99, is cl
 ## What changed since the plan was written
 
 - **The repository is public** since 26 December 2026, before Gate 2 as the plan had it. `main` is protected: a pull request and a green `ci-ok` are needed, for administrators too. Hosted CI is free for a public repository.
-- **Slices were added to M03** because a rehearsal missed two rules of Gate 1: M03-S12 made hot decoding about twice as fast, and M03-S13 made cold blocks smaller, so that every size rule is met. M03-S13 changed `docs/format.md`, and the owner's merge signed it.
+- **Slices were added to M03** because a rehearsal missed two rules of Gate 1: M03-S12 made hot decoding about twice as fast, M03-S13 made cold blocks smaller, so that every size rule is met, and M03-S14 made numbers and text decode faster again. M03-S13 changed `docs/format.md`, and the owner's merge signed it.
 - **M09-S7 needs a new prompt** before it runs: it still writes a checklist for going public.
