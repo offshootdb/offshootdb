@@ -51,6 +51,14 @@ pub(super) fn write_lengths(lengths: &[u32], out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// The sum of at most 1,024 lengths, which 64 bits always hold. It is not checked at every step, as
+/// that is no loop for wide registers and took a third of the time of a column of short texts.
+pub(super) fn total_of(lengths: &[u32]) -> u64 {
+    lengths
+        .iter()
+        .fold(0, |total: u64, &len| total.wrapping_add(u64::from(len)))
+}
+
 /// Reads the lengths at the start of a batch of `rows` values into the first places of
 /// `lengths`. Gives their sum, which is at most `most`, and what follows the lengths from the
 /// next multiple of 8. No memory is taken. `at` is where the batch starts in the column data, for
@@ -64,7 +72,7 @@ pub(super) fn read_lengths<'a>(
 ) -> Result<(usize, &'a [u8])> {
     let packed = Packed::<u32>::parse(batch, false).map_err(|error| offset_by(error, at))?;
     packed.unpack(lengths)?;
-    let sum: u64 = lengths.iter().take(rows).map(|&len| u64::from(len)).sum();
+    let sum = total_of(lengths.get(..rows).unwrap_or(lengths));
     if sum > most as u64 {
         return Err(corrupt(
             "lengths that add up to more than a batch",
@@ -79,7 +87,7 @@ pub(super) fn read_lengths<'a>(
 
 /// Value `index` of values that stand one after another with these lengths.
 pub(super) fn value_at<'a>(lengths: &[u32], bytes: &'a [u8], index: usize) -> Result<&'a [u8]> {
-    let before: usize = lengths.iter().take(index).map(|&len| len as usize).sum();
+    let before = total_of(lengths.get(..index).unwrap_or(lengths)) as usize;
     lengths
         .get(index)
         .and_then(|&len| bytes.get(before..)?.get(..len as usize))

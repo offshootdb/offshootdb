@@ -21,9 +21,9 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::SLOTS;
 use crate::encoding::plain::{
-    estimate_by_share, missing_row, read_lengths, shared_at, value_at, write_lengths,
+    estimate_by_share, missing_row, read_lengths, shared_at, total_of, value_at, write_lengths,
 };
-use base::{ColumnVector, Error, Result, Value};
+use base::{ColumnVector, Error, Result, Value, VarBytes};
 use kernels::fsst as kernel;
 use std::cmp::Ordering;
 
@@ -497,7 +497,24 @@ fn pick_sample<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Vec<&'a [u
     sample
 }
 
-/// A symbol table as a reader uses it. It is on the stack, so reading it takes no memory.
+/// Reads the table at the start of `bytes` into an empty one, for the values of a whole batch or for
+/// a long one, and gives the bytes it takes. Errors are those of [`Symbols::parse`].
+fn read_for_many(bytes: &[u8], table: &mut kernel::Symbols) -> Result<usize> {
+    let read = bytes.split_first().and_then(|(&count, rest)| {
+        let (lengths, symbols) = rest.split_at_checked(usize::from(count))?;
+        Some(1 + lengths.len() + table.read(lengths, symbols)?)
+    });
+    match read {
+        Some(used) => Ok(used),
+        None => Err(match Symbols::parse(bytes) {
+            Err(error) => error,
+            Ok(_) => corrupt("a symbol table that cannot be read", 0),
+        }),
+    }
+}
+
+/// A symbol table as a reader uses it for one short value. It is on the stack, so reading it takes
+/// no memory.
 pub(super) struct Symbols {
     words: [u64; 256],
     /// 0 for a code without a symbol.
@@ -532,12 +549,6 @@ impl Symbols {
             at += usize::from(len);
         }
         Ok((table, 1 + at))
-    }
-
-    /// The table for the values of a whole batch, or for a long one. A single short value is
-    /// expanded with this one, as making the other has a cost of its own.
-    fn for_many(&self) -> Result<kernel::Symbols> {
-        kernel::Symbols::new(&self.words, &self.lens)
     }
 
     fn len_of(&self, code: u8) -> usize {
@@ -624,9 +635,13 @@ pub(super) fn table_of(view: &ColumnView<'_>) -> Result<Symbols> {
     let at = shared_at(view);
     let (table, used) = Symbols::parse(shared).map_err(|error| offset_by(error, at))?;
     if used != shared.len() {
-        return Err(corrupt("a symbol table of another length", at as u64));
+        return Err(other_length(view));
     }
     Ok(table)
+}
+
+fn other_length(view: &ColumnView<'_>) -> Error {
+    corrupt("a symbol table of another length", shared_at(view) as u64)
 }
 
 /// The codes of one batch, which must be exactly what its lengths say, and where they start in
@@ -699,32 +714,7 @@ impl Encoding for Fsst {
     }
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
-        decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::FSST)?;
-            view.check_output(&out.data)?;
-            let table = table_of(&view)?;
-            let mut lengths = [0; SLOTS];
-            let (codes, at) = codes_of(&view, batch, &mut lengths)?;
-            let rows = view.batch_rows(batch).len();
-            let lengths = lengths.get(..rows).unwrap_or_default();
-
-            // So many codes may stand for more than a batch may hold, so their size is taken
-            // first. A block of our writer never has them.
-            if codes.len() > MAX_BATCH_BYTES / MAX_SYMBOL_BYTES {
-                table.check(codes, lengths, at)?;
-            }
-            // One pass over sound codes. It takes at most 8 bytes for each, which is what
-            // `value_bytes` of the reader counts.
-            let symbols = table.for_many()?;
-            let values = as_bytes_mut(&mut out.data)?;
-            let (bytes, ends) = (&mut values.bytes, &mut values.offsets);
-            if kernel::expand(&symbols, codes, lengths, MAX_BATCH_BYTES, bytes, ends)? {
-                return view.finish_batch(batch, out);
-            }
-            // For the place of the damage.
-            table.check(codes, lengths, at)?;
-            Err(corrupt("codes that do not expand", at as u64))
-        })
+        decode_around(data, batch, &[], out, |_, _| Ok(()))
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
@@ -745,6 +735,71 @@ impl Encoding for Fsst {
         table.expand(value, &mut out);
         Ok(Value::Bytes(out.into_boxed_slice()))
     }
+}
+
+/// Fills `out` with one batch, as [`Encoding::decode_batch`] does, but for the rows of `others`,
+/// which rise and count from the start of the batch. For each of them `put` appends the value to the
+/// bytes and to the offsets. In the batch such a row has to be an empty value that is not null.
+///
+/// So the values around long ones go where they belong at once. A batch that is decoded first and
+/// then opened for them is copied twice.
+pub(crate) fn decode_around(
+    data: &[u8],
+    batch: usize,
+    others: &[usize],
+    out: &mut ColumnVector,
+    mut put: impl FnMut(usize, &mut VarBytes) -> Result<()>,
+) -> Result<()> {
+    decode_or_clear(out, |out| {
+        let view = ColumnView::parse_as(data, EncodingId::FSST)?;
+        view.check_output(&out.data)?;
+        let mut symbols = kernel::Symbols::empty();
+        let used = read_for_many(view.shared(), &mut symbols)
+            .map_err(|error| offset_by(error, shared_at(&view)))?;
+        if used != view.shared().len() {
+            return Err(other_length(&view));
+        }
+        let mut lengths = [0; SLOTS];
+        let (codes, at) = codes_of(&view, batch, &mut lengths)?;
+        let rows = view.batch_rows(batch);
+        let lengths = lengths.get(..rows.len()).unwrap_or_default();
+
+        // So many codes may stand for more than a batch may hold, so their size is taken first. A
+        // block of our writer never has them.
+        if codes.len() > MAX_BATCH_BYTES / MAX_SYMBOL_BYTES {
+            table_of(&view)?.check(codes, lengths, at)?;
+        }
+        let values = as_bytes_mut(&mut out.data)?;
+        let (mut done, mut rest, mut room) = (0, codes, MAX_BATCH_BYTES);
+        for &other in others.iter().chain([&rows.len()]) {
+            let part = lengths.get(done..other).ok_or_else(missing_row)?;
+            // `codes_of` has checked that all of them add up to the codes.
+            let count = total_of(part) as usize;
+            let (codes_here, behind) = rest.split_at_checked(count).ok_or_else(missing_row)?;
+            // One pass over sound codes. It takes at most 8 bytes for each, which is what
+            // `value_bytes` of the reader counts.
+            let before = values.bytes.len();
+            let (bytes, ends) = (&mut values.bytes, &mut values.offsets);
+            if !kernel::expand(&symbols, codes_here, part, room, bytes, ends)? {
+                // For the place of the damage.
+                table_of(&view)?.check(codes, lengths, at)?;
+                return Err(corrupt("codes that do not expand", at as u64));
+            }
+            room -= values.bytes.len() - before;
+            (done, rest) = (other, behind);
+            if other < rows.len() {
+                if lengths.get(other) != Some(&0) || view.is_null(rows.start + other) {
+                    return Err(corrupt(
+                        "a long value where no empty value stands",
+                        view.batch_offset(batch) as u64,
+                    ));
+                }
+                put(other, values)?;
+                done += 1;
+            }
+        }
+        view.finish_batch(batch, out)
+    })
 }
 
 /// Writes a symbol table made for `value` and then the codes of `value`, as a long value chunk
@@ -768,11 +823,14 @@ pub fn expand_one(bytes: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Result<()>
     if raw_len > MAX_BATCH_BYTES {
         return Err(corrupt("a value of more than 8 MiB", 0));
     }
-    let (table, used) = Symbols::parse(bytes)?;
+    let mut symbols = kernel::Symbols::empty();
+    let used = read_for_many(bytes, &mut symbols)?;
     let codes = bytes.get(used..).unwrap_or_default();
     let (start, mut end) = (out.len(), Vec::new());
     let codes_len = u32::try_from(codes.len()).map_err(|_| too_long(used))?;
-    let symbols = table.for_many()?;
+    // Many long values may go into one vector. The kernel makes room for no more than this one, so
+    // each of them would move all in front of it.
+    out.reserve(raw_len.min(MAX_SYMBOL_BYTES * codes.len()) + 8 * 1024);
     if kernel::expand(&symbols, codes, &[codes_len], raw_len, out, &mut end)?
         && out.len() - start == raw_len
     {
@@ -780,7 +838,7 @@ pub fn expand_one(bytes: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Result<()>
     }
     out.truncate(start);
     // For the place of a code that cannot be.
-    table.decoded_len(codes, used)?;
+    Symbols::parse(bytes)?.0.decoded_len(codes, used)?;
     Err(corrupt("codes that decode to another length", used as u64))
 }
 
@@ -1029,5 +1087,41 @@ mod tests {
         table.compress(&text, &mut codes);
         let escapes = codes.iter().filter(|&&code| code == ESCAPE).count();
         assert!(escapes < 200, "{escapes} escapes");
+    }
+
+    #[test]
+    fn other_values_are_put_where_empty_ones_stand() {
+        let texts = ["", "one", "", "", "two two", ""];
+        let mut column = ColumnVector::new(base::ColumnType::Bytes);
+        for text in texts {
+            column
+                .push(&Value::Bytes(text.as_bytes().to_vec().into()))
+                .unwrap();
+        }
+        let mut data = Vec::new();
+        Fsst.encode(&column, &mut data).unwrap();
+        let around = |others: &[usize]| {
+            let mut out = ColumnVector::new(base::ColumnType::Bytes);
+            let result = decode_around(&data, 0, others, &mut out, |row, values| {
+                values.push(format!("<{row}>").as_bytes())
+            });
+            result.map(|()| {
+                let values = as_bytes(&out.data).unwrap();
+                let texts = (0..values.len()).map(|row| values.get(row).unwrap().to_vec());
+                texts.map(|text| String::from_utf8(text).unwrap()).collect()
+            })
+        };
+        let some = |texts: &[&str]| -> Result<Vec<String>> {
+            Ok(texts.iter().map(|&text| text.to_owned()).collect())
+        };
+        assert_eq!(around(&[]), some(&texts));
+        assert_eq!(
+            around(&[0, 2, 3, 5]),
+            some(&["<0>", "one", "<2>", "<3>", "two two", "<5>"])
+        );
+        assert_eq!(around(&[3]), some(&["", "one", "", "<3>", "two two", ""]));
+        // A value that is there is no place for another.
+        assert!(matches!(around(&[1]), Err(Error::Corrupt { .. })));
+        assert!(matches!(around(&[0, 4]), Err(Error::Corrupt { .. })));
     }
 }

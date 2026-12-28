@@ -807,6 +807,20 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
     })
 }
 
+/// The smallest and the largest of the entries, when they are decimals and fewer than the rows of a
+/// batch.
+fn decimal_bounds(data: &[u8]) -> Option<(i128, i128)> {
+    let view = ColumnView::parse_as(data, EncodingId::DICTIONARY).ok()?;
+    let (entries, _) = entries_of(&view).ok()?;
+    if view.class() != StorageClass::I128 || entries.batches() != 1 {
+        return None;
+    }
+    let raw = fixed_batch(&entries, 0, size_of::<i128>()).ok()?;
+    let entries = raw.as_chunks().0.iter().copied().map(i128::from_le_bytes);
+    // An entry that no row names may be outside, and then every row is looked at.
+    Some((entries.clone().min()?, entries.max()?))
+}
+
 impl Encoding for Dictionary {
     fn id(&self) -> EncodingId {
         EncodingId::DICTIONARY
@@ -847,6 +861,10 @@ impl Encoding for Dictionary {
                 .decode_one(shared, code as u32)
                 .map_err(|error| offset_by(error, at)),
         }
+    }
+
+    fn decimal_bounds(&self, data: &[u8], _batch: usize) -> Option<(i128, i128)> {
+        decimal_bounds(data)
     }
 }
 

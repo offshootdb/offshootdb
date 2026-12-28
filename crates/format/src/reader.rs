@@ -25,7 +25,7 @@ use crate::encoding::column::{
 use crate::encoding::dict::read_codes;
 use crate::encoding::packed::{Packed, SLOTS};
 use crate::encoding::zstd::squeezed_lengths;
-use crate::encoding::{Encoding, by_id, cold_only, random_access};
+use crate::encoding::{Encoding, by_id, cold_only, fsst, random_access};
 use crate::header::{BlockHeader, ColumnDesc, open_block, u16_at, u32_at};
 use crate::longvalue::{LongRef, LongValues, read_long_table};
 use base::keyenc::encode_key;
@@ -216,7 +216,7 @@ impl Column<'_> {
     }
 
     /// What the frame of a column cannot check about a decoded batch.
-    fn check_values(&self, values: &ColumnVector) -> Result<()> {
+    fn check_values(&self, batch: usize, values: &ColumnVector) -> Result<()> {
         match &values.data {
             ColumnData::Text(text) | ColumnData::Json(text) => {
                 if !is_text(text) {
@@ -238,12 +238,15 @@ impl Column<'_> {
                     }
                     _ => 0,
                 };
-                if !numbers.iter().all(|number| number.unsigned_abs() < limit) {
+                let bounds = self.encoding()?.decimal_bounds(self.data, batch);
+                let within = bounds.is_some_and(|(low, high)| all_below(&[low, high], limit));
+                if !within && !all_below(numbers, limit) {
                     return Err(self.corrupt("a decimal past its precision"));
                 }
             }
             ColumnData::I64(seqs)
-                if self.desc.id == SEQ_COLUMN && seqs.iter().any(|&seq| seq < 0) =>
+                // The highest bit of all of them together, which wide loops find.
+                if self.desc.id == SEQ_COLUMN && seqs.iter().fold(0, |all, &seq| all | seq) < 0 =>
             {
                 return Err(self.corrupt("a negative sequence number"));
             }
@@ -259,12 +262,32 @@ impl Column<'_> {
     }
 }
 
+/// Whether every number is less than `limit` away from zero.
+fn all_below(numbers: &[i128], limit: u128) -> bool {
+    let Some(most) = i64::try_from(limit).ok().filter(|&limit| limit > 0) else {
+        return numbers.iter().all(|number| number.unsigned_abs() < limit);
+    };
+    // A number that is has all its value in the lower half, so the halves are looked at one by one
+    // and without a branch, which the compiler does for several numbers together.
+    let most = most.cast_unsigned() - 1;
+    let mut wrong = 0;
+    for &number in numbers {
+        let (low, high) = (number as i64, (number >> 64) as i64);
+        wrong |= high ^ low >> 63;
+        // From 0 to twice the most, when it is within.
+        let moved = low.cast_unsigned().wrapping_add(most);
+        wrong |= i64::from(moved > 2 * most);
+    }
+    wrong == 0
+}
+
 /// UTF-8 once over the bytes of all values, and then every value begins and ends on a letter,
 /// which it does wherever it is cut when all of them are ASCII.
 fn is_text(values: &VarBytes) -> bool {
     let (bytes, mut offsets) = (&values.bytes, values.offsets.iter());
     if bytes.is_ascii() {
-        return offsets.all(|&offset| offset as usize <= bytes.len());
+        let last = offsets.fold(0, |last, &offset| last.max(offset));
+        return last as usize <= bytes.len();
     }
     // As `str::is_char_boundary` says it: the end, or a byte that no letter goes on with.
     let starts = |offset: usize| match bytes.get(offset) {
@@ -278,12 +301,12 @@ fn needs_source() -> Error {
     Error::InvalidArgument("long value needs a source".into())
 }
 
-/// Puts the long value at `at` into `out` and checks that it is as long as its reference says.
+/// Appends the long value at `at` to `out` and checks that it is as long as its reference says.
 /// `column` is where the column that holds it starts.
 fn fetch(source: &dyn LongValues, at: &LongRef, column: usize, out: &mut Vec<u8>) -> Result<()> {
-    out.clear();
-    source.read(at, out)?;
-    if out.len() == at.value_len as usize {
+    let start = out.len();
+    source.append(at, out)?;
+    if out.len().checked_sub(start) == Some(at.value_len as usize) {
         Ok(())
     } else {
         Err(corrupt(
@@ -468,7 +491,7 @@ impl<'a> BlockReader<'a> {
             if !known {
                 let column = self.column(place)?;
                 column.decode_batch(batch, values)?;
-                column.check_values(values)?;
+                column.check_values(batch, values)?;
             }
         }
         // Most blocks have one branch, and only rows that were put.
@@ -490,7 +513,7 @@ impl<'a> BlockReader<'a> {
             if known {
                 let column = self.column(place)?;
                 column.decode_batch(batch, values)?;
-                column.check_values(values)?;
+                column.check_values(batch, values)?;
             }
         }
         let (ColumnData::I32(branches), ColumnData::I64(seqs), ColumnData::I16(operations)) =
@@ -536,10 +559,9 @@ impl<'a> BlockReader<'a> {
         if *out != empty {
             *out = empty;
         }
-        let result = column
-            .decode_batch(batch, out)
-            .and_then(|()| self.put_long_values(&column, batch, out))
-            .and_then(|()| column.check_values(out));
+        let result = self
+            .decode_with_long_values(&column, batch, out)
+            .and_then(|()| column.check_values(batch, out));
         if result.is_err() {
             out.clear();
         }
@@ -811,53 +833,64 @@ impl<'a> BlockReader<'a> {
         Ok(table.get(found).map(|&(_, at)| at))
     }
 
-    /// Puts the long values of a decoded batch where the empty values that stand for them are.
-    fn put_long_values(
+    /// One batch, with its long values in the place of the empty values that stand for them.
+    ///
+    /// The values are put together in `out`, whose memory a caller that decodes many batches has
+    /// already paid for. It grows with what the source gives, not with what the table says.
+    fn decode_with_long_values(
         &self,
         column: &Column<'_>,
         batch: usize,
         out: &mut ColumnVector,
     ) -> Result<()> {
-        if column.desc.long_values == 0 {
-            return Ok(());
-        }
         let table = self.long_table(column)?;
         let first = batch * BATCH_ROWS;
-        let rows = out.len();
         let from = table.partition_point(|&(row, _)| (row as usize) < first);
-        let mut here = table
-            .iter()
-            .skip(from)
-            .take_while(|&&(row, _)| (row as usize) < first + rows)
-            .peekable();
-        if here.peek().is_none() {
-            return Ok(());
+        let to = table.partition_point(|&(row, _)| (row as usize) < first + BATCH_ROWS);
+        let here = table.get(from..to).unwrap_or_default();
+        if here.is_empty() {
+            return column.decode_batch(batch, out);
         }
         let source = self.long_values.ok_or_else(needs_source)?;
+        let mut left = here.iter();
+        let mut put = |values: &mut VarBytes| -> Result<()> {
+            let (_, at) = left.next().ok_or_else(needs_source)?;
+            // Straight behind the values in front of it, where a push would copy it once more.
+            // What an offset cannot reach is refused before memory is taken.
+            let end = values.bytes.len() as u64 + u64::from(at.value_len);
+            let end = u32::try_from(end)
+                .map_err(|_| Error::InvalidArgument("over 4 GB of bytes in one column".into()))?;
+            fetch(source, at, column.at, &mut values.bytes)?;
+            values.offsets.push(end);
+            Ok(())
+        };
 
-        // The values are put together where the batch was, whose memory a caller that decodes
-        // many batches has already paid for. It grows with what the source gives, not with what
-        // the table says.
+        let rows: Vec<usize> = here.iter().map(|&(row, _)| row as usize - first).collect();
+        if column.desc.encoding == EncodingId::FSST {
+            // An error of the source does not count from where the column starts.
+            let mut failed = None;
+            let decoded = fsst::decode_around(column.data, batch, &rows, out, |_, values| {
+                put(values).inspect_err(|error| failed = Some(error.clone()))
+            });
+            return decoded.map_err(|error| failed.unwrap_or_else(|| column.moved(error)));
+        }
+        column.decode_batch(batch, out)?;
         let present = out.validity.clone();
         let is_null = |row| present.as_ref().is_some_and(|present| !present.get(row));
         let whole = as_bytes_mut(&mut out.data)?;
         let held = whole.clone();
         whole.clear();
-        let mut value = Vec::new();
-        for row in 0..rows {
-            let stand_in = held
-                .get(row)
-                .ok_or_else(|| column.corrupt("a batch with too few values"))?;
-            match here.next_if(|&&(long, _)| long as usize == first + row) {
-                Some((_, at)) => {
-                    if is_null(row) || !stand_in.is_empty() {
-                        return Err(column.corrupt("a long value where no empty value stands"));
-                    }
-                    fetch(source, at, column.at, &mut value)?;
-                    whole.push(&value)?;
-                }
-                None => whole.push(stand_in)?,
+        let mut long = rows.iter().peekable();
+        for row in 0..held.len() {
+            let stand_in = held.get(row).unwrap_or_default();
+            if long.next_if(|&&long| long == row).is_none() {
+                whole.push(stand_in)?;
+                continue;
             }
+            if is_null(row) || !stand_in.is_empty() {
+                return Err(column.corrupt("a long value where no empty value stands"));
+            }
+            put(whole)?;
         }
         Ok(())
     }
@@ -978,6 +1011,30 @@ mod tests {
             data: encoded(encoding, values),
             long_values: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_decimal_is_held_to_its_precision_at_both_ends() {
+        let limits = [1, 10, 10u128.pow(18), 1 << 62, (1 << 63) - 1, 1 << 63];
+        for limit in limits.into_iter().chain([10u128.pow(19), 10u128.pow(38)]) {
+            let limit_signed = limit as i128;
+            for good in [0, limit_signed - 1, 1 - limit_signed] {
+                assert!(all_below(&[0, good, 0], limit), "{good} under {limit}");
+            }
+            let others = [
+                i128::MIN,
+                i128::MAX,
+                1 << 64,
+                -(1 << 64),
+                i128::from(u64::MAX),
+            ];
+            let others = others.into_iter().filter(|n| n.unsigned_abs() >= limit);
+            for bad in others.chain([limit_signed, -limit_signed]) {
+                assert!(!all_below(&[0, bad, 0], limit), "{bad} under {limit}");
+            }
+        }
+        assert!(all_below(&[], 0));
+        assert!(!all_below(&[0], 0));
     }
 
     fn ids(rows: usize) -> Vec<Value> {

@@ -47,6 +47,13 @@ pub trait Encoding: Send + Sync {
     /// The value of one row as the [`Value`] of the storage class: a value of fixed width comes
     /// as `Bytes`, and a decimal or other logical type is the reader's to make.
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value>;
+
+    /// Two decimals that no value of a batch lies outside of, for an encoding that knows them
+    /// without a look at each row. A reader holds every value to the precision of its column, and
+    /// this spares it most of that.
+    fn decimal_bounds(&self, _data: &[u8], _batch: usize) -> Option<(i128, i128)> {
+        None
+    }
 }
 
 static ALL: [&dyn Encoding; 17] = [

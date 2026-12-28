@@ -244,6 +244,14 @@ impl<'a, L: Lane> Packed<'a, L> {
         self.patches.len()
     }
 
+    /// The largest number that a batch without a reference can hold: what its width allows, or a
+    /// patch.
+    pub fn largest(&self) -> u64 {
+        let packed = u64::MAX.checked_shr(64 - u32::from(self.width));
+        let patches = self.patches.iter().map(|(_, value)| value);
+        patches.fold(packed.unwrap_or(0), u64::max)
+    }
+
     /// The patches of a batch of width 0: every other number is the reference.
     pub fn only_patches(&self) -> Option<Patches<'a>> {
         (self.width == 0).then_some(self.patches)
