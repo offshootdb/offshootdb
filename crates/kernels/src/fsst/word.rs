@@ -137,7 +137,7 @@ unsafe fn simple(
     mut at: usize,
     places: &mut [u32; CHUNK + 1],
 ) -> usize {
-    let mut write = |code: usize, at: usize| {
+    let write = |code: usize, at: usize| {
         let word = symbols.words.get(code).copied().unwrap_or(0);
         // SAFETY: the codes in front of this one moved `at` by at most 8 each, as `Symbols::new`
         // lets in no other length but `NO_SYMBOL`, which no code below `dense` has. So the 8 bytes
