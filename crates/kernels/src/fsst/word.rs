@@ -1,5 +1,9 @@
 //! Eight codes at a time, on any processor.
 //!
+//! Where a chunk has no escape, a code is nothing but the place of its symbol, and [`simple`]
+//! expands it with two loads, a store and an addition. A writer that gives every byte of its text a
+//! symbol has only such chunks. The others go through [`group`].
+//!
 //! The codes of all values are one stream, so where a value ends is no branch of the loop. Nor
 //! is an escape: whether a code stands behind one is a bit that picks the upper half of the
 //! table. In real text up to one code in seven is an escape, and a branch on each cost more than
@@ -118,6 +122,51 @@ unsafe fn group(
     Some(packed)
 }
 
+/// Expands a chunk of codes that all have a symbol. `places` says where each code starts to write,
+/// and behind the last one where that ends. A value that ends in the chunk ends at one of them.
+///
+/// # Safety
+/// Every code must be below `symbols.dense`, and `to` valid for writes of 8 bytes for each code,
+/// from `at` on.
+#[allow(unsafe_code)]
+#[inline(always)]
+unsafe fn simple(
+    symbols: &Symbols,
+    chunk: &[u8],
+    to: *mut u8,
+    mut at: usize,
+    places: &mut [u32; CHUNK + 1],
+) -> usize {
+    let write = |code: usize, at: usize| {
+        let word = symbols.words.get(code).copied().unwrap_or(0);
+        // SAFETY: the codes in front of this one moved `at` by at most 8 each, as `Symbols::new`
+        // lets in no other length but `NO_SYMBOL`, which no code below `dense` has. So the 8 bytes
+        // here are among those the caller vouches for. The write needs no alignment.
+        unsafe { to.add(at).cast::<u64>().write_unaligned(word.to_le()) };
+        at.wrapping_add(usize::from(symbols.lens.get(code).copied().unwrap_or(0)))
+    };
+    let (groups, rest) = chunk.as_chunks::<GROUP>();
+    let (whole, others) = places.split_at_mut(GROUP * groups.len());
+    for (group, places) in groups.iter().zip(whole.as_chunks_mut::<GROUP>().0) {
+        // One load for the eight codes, as the loop has two more for each of them.
+        let mut codes = u64::from_le_bytes(*group);
+        for place in places {
+            *place = at as u32;
+            at = write((codes & 0xFF) as usize, at);
+            codes >>= 8;
+        }
+    }
+    let mut others = others.iter_mut();
+    for (&code, place) in rest.iter().zip(&mut others) {
+        *place = at as u32;
+        at = write(code.into(), at);
+    }
+    if let Some(end) = others.next() {
+        *end = at as u32;
+    }
+    at
+}
+
 /// The sum of the bytes of a word, which is below 256.
 #[inline(always)]
 fn sum(bytes: u64) -> usize {
@@ -145,6 +194,7 @@ fn stream(
         starts: [0; GROUPS + 1],
         lens: [0; GROUPS + 1],
     };
+    let mut places = [0; CHUNK + 1];
     // 0x80 when the last code of the group before is an escape.
     let mut behind = 0;
 
@@ -152,6 +202,26 @@ fn stream(
         growth.reserve(bytes, MAX_SYMBOL_BYTES * chunk.len());
         let to = bytes.as_mut_ptr();
         let mut at = bytes.len();
+        let highest = chunk.iter().fold(0, |highest, &code| code.max(highest));
+        if behind == 0 && highest < symbols.dense {
+            // SAFETY: the codes are below `dense`, and `reserve` made room for 8 bytes for every
+            // code of the chunk. They wrote every byte up to the end without a gap, as each starts
+            // where the one before ends.
+            #[allow(unsafe_code)]
+            unsafe {
+                at = simple(symbols, chunk, to, at, &mut places);
+                bytes.set_len(at);
+            }
+            if at - base > most {
+                return None;
+            }
+            while let Some(here) = end.filter(|&end| end <= chunk.len()) {
+                ends.push(places.get(here).copied()?);
+                end = lengths.next().map(|&len| here + len as usize);
+            }
+            end = end.map(|end| end - chunk.len());
+            continue;
+        }
         let (whole, rest) = chunk.as_chunks::<GROUP>();
         let mut kept = groups.starts.iter_mut().zip(&mut groups.lens);
         for (codes, (start, lens)) in whole.iter().zip(&mut kept) {

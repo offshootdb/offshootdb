@@ -14,7 +14,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_f32, as_f32_mut, as_f64, as_f64_mut, column_len,
     decode_or_clear, fill_nulls,
 };
-use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
 use kernels::unpack::Lane;
@@ -474,12 +474,14 @@ fn view_of(data: &[u8]) -> Result<ColumnView<'_>> {
 /// Appends the values of one batch to `data`, which is empty.
 fn decode<T: Float>(view: &ColumnView<'_>, batch: usize, data: &mut ColumnData) -> Result<()> {
     let parsed = parse::<T>(view, batch)?;
-    let mut integers = [T::Lane::default(); SLOTS];
-    parsed.integers.unpack(&mut integers)?;
     let values = T::values_mut(data)?;
     let scale = parsed.scale;
     let rows = view.batch_rows(batch).len();
-    values.extend(integers.iter().take(rows).map(|&d| scale.decode(d)));
+    with_slots(|integers| {
+        parsed.integers.unpack(integers)?;
+        values.extend(integers.iter().take(rows).map(|&d| scale.decode(d)));
+        Ok(())
+    })?;
     for (position, bits) in parsed.exceptions.iter() {
         // A position past the rows of a short batch is a slot that is not read.
         if let Some(value) = values.get_mut(position) {

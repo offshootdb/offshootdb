@@ -169,6 +169,37 @@ impl SymbolTable {
         Ok(table)
     }
 
+    /// This table with a symbol for every byte of the values, so that none needs an escape, which a
+    /// reader expands at two thirds of the speed. The longer symbols that save the least go when
+    /// there is no room for all. Without room for the bytes alone, the table stays as it is.
+    fn with_every_byte<'a>(self, values: impl Iterator<Item = &'a [u8]>) -> Result<SymbolTable> {
+        let mut seen = [false; 256];
+        for &byte in values.flatten() {
+            if let Some(seen) = seen.get_mut(usize::from(byte)) {
+                *seen = true;
+            }
+        }
+        let missing = seen.iter().zip(&self.single).zip(0..=u8::MAX);
+        let missing = missing.filter(|&((&seen, &code), _)| seen && code == ESCAPE);
+        let missing: Vec<Symbol> = missing.map(|(_, byte)| Symbol::byte(byte)).collect();
+        let singles = self.symbols.iter().filter(|symbol| symbol.len == 1).count();
+        if missing.is_empty() || singles + missing.len() > MAX_FSST_SYMBOLS {
+            return Ok(self);
+        }
+        // The symbols stand in the order of what they save.
+        let mut room = MAX_FSST_SYMBOLS - singles - missing.len();
+        let mut symbols = self.symbols;
+        symbols.retain(|symbol| {
+            let stays = symbol.len == 1 || room > 0;
+            if symbol.len > 1 {
+                room = room.saturating_sub(1);
+            }
+            stays
+        });
+        symbols.extend(missing);
+        SymbolTable::new(symbols)
+    }
+
     /// The code and length of the longest symbol that `rest` starts with.
     #[inline]
     fn longest(&self, rest: &[u8]) -> Option<(u8, usize)> {
@@ -550,7 +581,7 @@ impl Encoding for Fsst {
         let mut builder = ColumnBuilder::new(out, EncodingId::FSST, &column)?;
         let values = as_bytes(&column.data)?;
         let all = (0..values.len()).map(|row| values.get(row).unwrap_or_default());
-        let table = SymbolTable::train(&pick_sample(all))?;
+        let table = SymbolTable::train(&pick_sample(all.clone()))?.with_every_byte(all)?;
         let mut shared = Vec::new();
         table.write(&mut shared);
         builder.set_shared(&shared)?;
@@ -630,7 +661,8 @@ pub fn compress_one(value: &[u8], out: &mut Vec<u8>) -> Result<()> {
             value.len()
         )));
     }
-    let table = SymbolTable::train(&pick_sample(std::iter::once(value)))?;
+    let all = std::iter::once(value);
+    let table = SymbolTable::train(&pick_sample(all.clone()))?.with_every_byte(all)?;
     table.write(out);
     table.compress(value, out);
     Ok(())
@@ -784,5 +816,77 @@ mod tests {
         assert_eq!(sample.len(), 16);
         assert_eq!(sample.iter().map(|v| v.len()).sum::<usize>(), SAMPLE_BYTES);
         assert_eq!(sample[15], &long[long.len() - PIECE_BYTES..]);
+    }
+
+    /// The codes of every batch of a column of these texts, whose escapes are counted.
+    fn escapes(texts: &[Vec<u8>]) -> usize {
+        let mut column = ColumnVector::new(base::ColumnType::Bytes);
+        for text in texts {
+            column.push(&Value::Bytes(text.clone().into())).unwrap();
+        }
+        let mut data = Vec::new();
+        Fsst.encode(&column, &mut data).unwrap();
+        let view = ColumnView::parse(&data).unwrap();
+        let mut escapes = 0;
+        for batch in 0..view.batches() {
+            let mut out = ColumnVector::new(base::ColumnType::Bytes);
+            Fsst.decode_batch(&data, batch, &mut out).unwrap();
+            for (index, row) in view.batch_rows(batch).enumerate() {
+                assert_eq!(out.get(index), column.get(row), "row {row}");
+            }
+            let mut rest = codes_of(&view, batch, &mut [0; SLOTS]).unwrap().0;
+            while let [first, after @ ..] = rest {
+                rest = after;
+                if *first == ESCAPE {
+                    escapes += 1;
+                    rest = after.get(1..).unwrap_or_default();
+                }
+            }
+        }
+        escapes
+    }
+
+    /// A letter that the sample does not hold has a symbol all the same, unless there are more
+    /// letters than codes.
+    #[test]
+    fn text_needs_no_escape_while_its_bytes_fit_the_table() {
+        let words = [
+            "order ",
+            "shipped ",
+            "to ",
+            "customer ",
+            "late ",
+            "invoice ",
+        ];
+        let mut texts: Vec<Vec<u8>> = (0..3_000usize)
+            .map(|row| {
+                let words = (0..8).map(|word| words[(row * 7 + word * word) % words.len()]);
+                words.collect::<String>().into_bytes()
+            })
+            .collect();
+        for (row, byte) in (0u8..=255)
+            .filter(|b| !b.is_ascii_lowercase())
+            .take(200)
+            .enumerate()
+        {
+            texts[row * 13 + 1].push(byte);
+        }
+        assert_eq!(escapes(&texts), 0);
+        // Every byte there is: one of the 256 has no code.
+        texts[2_999].extend(0..=255);
+        assert!(escapes(&texts) > 0);
+    }
+
+    #[test]
+    fn a_long_value_needs_no_escape_either() {
+        let mut value = b"the same words again and again, ".repeat(2_000);
+        value[40_000] = b'%';
+        let mut out = Vec::new();
+        compress_one(&value, &mut out).unwrap();
+        let (_, used) = Symbols::parse(&out).unwrap();
+        assert!(!out[used..].contains(&ESCAPE));
+        let mut back = Vec::new();
+        expand_one(&out, value.len(), &mut back).unwrap();
+        assert!(back == value);
     }
 }

@@ -10,7 +10,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_i128, as_i128_mut, column_len, decode_or_clear,
     fill_nulls,
 };
-use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use base::{BATCH_ROWS, ColumnVector, Error, Result, Value};
 
 /// The bytes of the reference of a batch.
@@ -128,15 +128,17 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
         let view = view_of(data)?;
         view.check_output(&out.data)?;
         let (reference, packed) = parse(&view, batch)?;
-        let mut differences = [0u64; SLOTS];
-        packed.unpack(&mut differences)?;
         let rows = view.batch_rows(batch).len();
-        let differences = differences.iter().take(rows).copied();
-        // The largest sum fits, so every sum does.
-        let largest = differences.clone().max().unwrap_or(0);
-        sum(reference, largest, view.batch_offset(batch))?;
-        as_i128_mut(&mut out.data)?
-            .extend(differences.map(|d| reference.wrapping_add(i128::from(d))));
+        let to = as_i128_mut(&mut out.data)?;
+        with_slots(|differences: &mut [u64; _]| {
+            packed.unpack(differences)?;
+            let differences = differences.iter().take(rows).copied();
+            // The largest sum fits, so every sum does.
+            let largest = differences.clone().max().unwrap_or(0);
+            sum(reference, largest, view.batch_offset(batch))?;
+            to.extend(differences.map(|d| reference.wrapping_add(i128::from(d))));
+            Ok(())
+        })?;
         view.finish_batch(batch, out)
     })
 }

@@ -13,10 +13,11 @@ use crate::encoding::column::{
     decode_or_clear, fill_nulls, one_of_batch, read_fixed, storage_value, type_of, write_fixed,
 };
 use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::patch::Patches;
 use crate::encoding::plain::{missing_row, shared_at};
 use crate::encoding::squeeze::{Squeezed, write_squeezed};
 use crate::encoding::{Encoding, by_id, fsst, plain, takes};
-use base::{BATCH_ROWS, ColumnVector, Error, Result, Value, VarBytes};
+use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value, VarBytes};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -238,6 +239,14 @@ fn entries_of<'a>(view: &ColumnView<'a>) -> Result<(ColumnView<'a>, &'a [u8])> {
     Ok((entries, shared))
 }
 
+/// The codes of the rows of one batch.
+enum Codes<'a> {
+    /// The code of each row.
+    Each(&'a [u16]),
+    /// Code 0 for each of so many rows, but for these.
+    Mostly0(usize, Patches<'a>),
+}
+
 /// The packed codes of a batch, which are the whole batch.
 fn codes_of<'a>(view: &ColumnView<'a>, batch: usize) -> Result<Packed<'a, u16>> {
     let bytes = view.batch(batch)?;
@@ -365,6 +374,47 @@ fn expand_fixed(
     }
 }
 
+/// Appends the entry of each code to a column of numbers, straight from one raw batch of entries.
+/// `false`, with nothing appended, for a column that is not of numbers. Every code must be one of
+/// an entry.
+fn gather_numbers(entries: &[u8], codes: &Codes<'_>, out: &mut ColumnData) -> bool {
+    macro_rules! numbers {
+        ($values:expr, $type:ty) => {{
+            let (entries, _) = entries.as_chunks();
+            let number = |code: usize| {
+                let entry = entries.get(code).copied().unwrap_or_default();
+                <$type>::from_le_bytes(entry)
+            };
+            match codes {
+                Codes::Each(codes) => {
+                    $values.extend(codes.iter().map(|&code| number(usize::from(code))));
+                }
+                Codes::Mostly0(rows, patches) => {
+                    $values.resize(*rows, number(0));
+                    for (position, code) in patches.iter() {
+                        if let Some(value) = $values.get_mut(position) {
+                            *value = number(code as usize);
+                        }
+                    }
+                }
+            }
+        }};
+    }
+    match out {
+        ColumnData::I16(v) => numbers!(v, i16),
+        ColumnData::I32(v) | ColumnData::Date(v) => numbers!(v, i32),
+        ColumnData::I64(v)
+        | ColumnData::Time(v)
+        | ColumnData::Timestamp(v)
+        | ColumnData::TimestampTz(v) => numbers!(v, i64),
+        ColumnData::F32(v) => numbers!(v, f32),
+        ColumnData::F64(v) => numbers!(v, f64),
+        ColumnData::Decimal(v) => numbers!(v, i128),
+        _ => return false,
+    }
+    true
+}
+
 /// [`expand_fixed`] for entries of `W` bytes, which the compiler then copies in one load.
 fn gather<const W: usize>(
     batches: &[&[u8]; ENTRY_BATCHES],
@@ -427,6 +477,11 @@ fn stored_entries<'a>(
     let mut stored: Vec<&[u8]> = vec![&[]; entries.rows()];
     let mut read = vec![false; entries.batches()];
     let mut lengths = [0; SLOTS];
+    let codes = if entries.batches() == 1 {
+        codes.get(..1).unwrap_or_default()
+    } else {
+        codes
+    };
     for &code in codes {
         let part = usize::from(code) / BATCH_ROWS;
         if let Some(done @ false) = read.get_mut(part) {
@@ -467,12 +522,106 @@ const SHORT_BYTES: usize = 16;
 /// Over so many entries none is kept: these take 17 KB.
 const SHORT_ENTRIES: usize = 1024;
 
+/// [`expand_bytes`] when no row of the column is null and every entry that a code asks for has at
+/// most 16 bytes, so that no row needs a decision. `false`, with nothing appended, when it is not
+/// so.
+fn expand_short(
+    view: &ColumnView<'_>,
+    (stored, table, at): (&[&[u8]], Option<&fsst::Symbols>, usize),
+    (codes, mostly_0): (&[u16], Option<Patches<'_>>),
+    out: &mut ColumnVector,
+) -> Result<bool> {
+    if view.nulls() > 0 {
+        return Ok(false);
+    }
+    let mut asked = vec![false; stored.len()];
+    let mut ask = |code: usize| {
+        if let Some(asked) = asked.get_mut(code) {
+            *asked = true;
+        }
+    };
+    if let Some(patches) = mostly_0 {
+        let of_rows = patches.iter().filter(|&(row, _)| row < codes.len());
+        let others = of_rows.map(|(_, code)| ask(code as usize)).count();
+        if others < codes.len() {
+            ask(0);
+        }
+    } else {
+        codes.iter().for_each(|&code| ask(code.into()));
+    }
+    // Texts and lengths stand apart: where a row starts depends on every length in front of it, so
+    // a length must be quick to load.
+    let mut texts = vec![[0; SHORT_BYTES]; stored.len()];
+    let mut lens = vec![0u32; stored.len()];
+    let (mut shortest, mut longest) = (SHORT_BYTES, 0);
+    let places = texts.iter_mut().zip(&mut lens).zip(&asked);
+    for (entry, ((text, place), _)) in stored.iter().zip(places).filter(|(_, place)| *place.1) {
+        let len = match table {
+            Some(table) => table.decoded_len(entry, at)?,
+            None => entry.len(),
+        };
+        let Some(to) = text.get_mut(..len) else {
+            return Ok(false);
+        };
+        match table {
+            Some(table) => {
+                table.expand(entry, to);
+            }
+            None => to.copy_from_slice(entry),
+        }
+        *place = len as u32;
+        (shortest, longest) = (shortest.min(len), longest.max(len));
+    }
+
+    let VarBytes { offsets, bytes } = as_bytes_mut(&mut out.data)?;
+    if (shortest, longest) == (1, 1) {
+        let mut letters = [0; SHORT_ENTRIES];
+        for (letter, text) in letters.iter_mut().zip(&texts) {
+            [*letter, ..] = *text;
+        }
+        let letter = |code: usize| letters.get(code % SHORT_ENTRIES).copied().unwrap_or(0);
+        if let Some(patches) = mostly_0 {
+            bytes.resize(codes.len(), letter(0));
+            for (row, code) in patches.iter() {
+                if let Some(byte) = bytes.get_mut(row) {
+                    *byte = letter(code as usize);
+                }
+            }
+        } else {
+            bytes.extend(codes.iter().map(|&code| letter(code.into())));
+        }
+        offsets.extend(1..=codes.len() as u32);
+        return Ok(true);
+    }
+    let mut end = 0;
+    offsets.extend(codes.iter().map(|&code| {
+        end += lens.get(usize::from(code)).copied().unwrap_or(0);
+        end
+    }));
+    bytes.resize(end as usize, 0);
+    for (&code, &start) in codes.iter().zip(offsets.iter()) {
+        let text = texts.get(usize::from(code)).ok_or_else(missing_row)?;
+        let room = bytes.get_mut(start as usize..).unwrap_or_default();
+        if let Some(to) = room.first_chunk_mut() {
+            // What it writes past the entry is written again by the next one.
+            *to = *text;
+        } else {
+            for (to, &byte) in room.iter_mut().zip(text) {
+                *to = byte;
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Appends the values of a batch of a column of variable length, a null row empty. Entries are
 /// taken from where they are stored, so the output is the only memory that grows with them.
+///
+/// `mostly_0` has the codes that are not 0, when the batch is stored so.
 fn expand_bytes(
     view: &ColumnView<'_>,
     batch: usize,
-    codes: &[u16],
+    (codes, mostly_0): (&[u16], Option<Patches<'_>>),
     out: &mut ColumnVector,
 ) -> Result<()> {
     let (entries, shared) = entries_of(view)?;
@@ -486,6 +635,13 @@ fn expand_bytes(
     };
     let held = squeezed_entries(&entries, shared, codes).map_err(|error| offset_by(error, at))?;
     let stored = stored_entries(&entries, &held, codes).map_err(|error| offset_by(error, at))?;
+
+    let rows = view.batch_rows(batch);
+    if stored.len() <= SHORT_ENTRIES
+        && expand_short(view, (&stored, table.as_ref(), at), (codes, mostly_0), out)?
+    {
+        return Ok(());
+    }
 
     // The size is known and checked before memory is taken: a short code may stand for a long
     // entry. A null row counts for nothing, whatever its code.
@@ -501,7 +657,6 @@ fn expand_bytes(
         0
     };
     let mut short = vec![unknown; kept];
-    let rows = view.batch_rows(batch);
     let mut total = 0;
     for (row, &code) in rows.clone().zip(codes) {
         if view.is_null(row) {
@@ -626,23 +781,46 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
         let view = ColumnView::parse_as(data, id)?;
         view.check_output(&out.data)?;
         let (entries, shared) = entries_of(&view)?;
+        let rows = view.batch_rows(batch).len();
+        // Raw entries that are all in one batch are looked up where they are.
+        let one_batch = match view.class().stored_width() {
+            Some(width) if entries.encoding() == EncodingId::RAW && entries.batches() == 1 => {
+                Some(fixed_batch(&entries, 0, width)?)
+            }
+            _ => None,
+        };
+        let mostly_0 = if id == EncodingId::DICTIONARY {
+            codes_of(&view, batch)?.only_patches()
+        } else {
+            None
+        };
+        if let (Some(raw), Some(patches)) = (one_batch, mostly_0) {
+            let mut used = patches.iter().take_while(|&(position, _)| position < rows);
+            if used.any(|(_, code)| code as usize >= entries.rows()) {
+                return Err(no_entry(&view, batch));
+            }
+            if gather_numbers(raw, &Codes::Mostly0(rows, patches), &mut out.data) {
+                return view.finish_batch(batch, out);
+            }
+        }
         let mut codes = [0; SLOTS];
         read_codes(&view, batch, &mut codes)?;
-        let rows = view.batch_rows(batch).len();
         let codes = codes.get(..rows).unwrap_or_default();
-        // Every code is checked before any is looked up.
-        if codes
-            .iter()
-            .any(|&code| usize::from(code) >= entries.rows())
-        {
+        // Every code is checked before any is looked up: the highest, which wide loops find.
+        let highest = codes.iter().fold(0, |highest, &code| code.max(highest));
+        if usize::from(highest) >= entries.rows() {
             return Err(no_entry(&view, batch));
         }
         match view.class().stored_width() {
             Some(width) => {
-                let at = view.batch_offset(batch);
-                expand_fixed((&entries, shared), codes, width, out, at)?;
+                let gathered = one_batch
+                    .is_some_and(|raw| gather_numbers(raw, &Codes::Each(codes), &mut out.data));
+                if !gathered {
+                    let at = view.batch_offset(batch);
+                    expand_fixed((&entries, shared), codes, width, out, at)?;
+                }
             }
-            None => expand_bytes(&view, batch, codes, out)?,
+            None => expand_bytes(&view, batch, (codes, mostly_0), out)?,
         }
         view.finish_batch(batch, out)
     })
@@ -720,6 +898,8 @@ impl Encoding for SqueezedDictionary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::round8;
+    use crate::encoding::column::value_bytes;
     use base::ColumnType;
 
     /// Both ways of reading must refuse the same bytes.
@@ -771,5 +951,185 @@ mod tests {
             matches!(batch_read, Err(Error::Corrupt { .. })),
             "{batch_read:?}"
         );
+    }
+
+    const DECIMAL: ColumnType = ColumnType::Decimal {
+        precision: 20,
+        scale: 2,
+    };
+
+    /// Value `n` of a type. The values rise with `n`, so the lowest is code 0. Texts have `len`
+    /// bytes and one more for each step of `n`, or always one byte when `len` is 1.
+    fn value(ty: ColumnType, n: usize, len: usize) -> Value {
+        let number = 7 * n as i64 - 9;
+        let text = || match len {
+            1 => vec![b'a' + n as u8],
+            _ => (0..len + n).map(|i| b'a' + (n + i) as u8 % 26).collect(),
+        };
+        match ty {
+            ColumnType::I16 => Value::I16(number as i16),
+            ColumnType::I32 => Value::I32(number as i32),
+            ColumnType::Date => Value::Date(number as i32),
+            ColumnType::I64 => Value::I64(number << 40),
+            ColumnType::Time => Value::Time(number + 9),
+            ColumnType::Timestamp => Value::Timestamp(number),
+            ColumnType::TimestampTz => Value::TimestampTz(number),
+            ColumnType::F32 => Value::F32(number as f32 / 3.0),
+            ColumnType::F64 => Value::F64(number as f64 / 3.0),
+            ColumnType::Uuid => Value::Uuid([n as u8; 16]),
+            ColumnType::Text => Value::Text(String::from_utf8(text()).unwrap().into()),
+            ColumnType::Bytes => Value::Bytes(text().into()),
+            _ => Value::Decimal(i128::from(number) << 30),
+        }
+    }
+
+    /// `rows` rows with value `most`, but for one in 97, which goes through the first `others`
+    /// values. One in 50 is null when `nulls`.
+    fn column(
+        (ty, len): (ColumnType, usize),
+        rows: usize,
+        (most, others): (usize, usize),
+        nulls: bool,
+    ) -> ColumnVector {
+        let mut column = ColumnVector::new(ty);
+        for row in 0..rows {
+            let n = if row % 97 == 5 { row % others } else { most };
+            let null = nulls && row % 50 == 7;
+            let value = if null { Value::Null } else { value(ty, n, len) };
+            column.push(&value).unwrap();
+        }
+        column
+    }
+
+    fn encoded(column: &ColumnVector) -> Vec<u8> {
+        let mut data = Vec::new();
+        Dictionary.encode(column, &mut data).unwrap();
+        data
+    }
+
+    /// Reads every batch, and holds each of its rows to the row alone.
+    fn batches(data: &[u8], ty: ColumnType) -> Vec<ColumnVector> {
+        let view = ColumnView::parse(data).unwrap();
+        let read = |batch: usize| {
+            let mut out = ColumnVector::new(ty);
+            Dictionary.decode_batch(data, batch, &mut out).unwrap();
+            for (index, row) in view.batch_rows(batch).enumerate() {
+                let alone = Dictionary.decode_one(data, row as u32).unwrap();
+                let mut scratch = Vec::new();
+                let stored = if out.is_null(index) {
+                    Value::Null
+                } else {
+                    let bytes = value_bytes(&out.data, index, &mut scratch).unwrap();
+                    storage_value(view.class(), bytes, 0).unwrap()
+                };
+                assert_eq!(stored, alone, "{ty:?} row {row}");
+            }
+            out
+        };
+        (0..view.batches()).map(read).collect()
+    }
+
+    /// Codes of no bits, where all but a few rows have the first entry, and codes of some, for
+    /// every type that is looked up in a way of its own and for texts of one letter, of up to 16
+    /// bytes and of more.
+    #[test]
+    fn a_batch_has_the_rows_that_were_written() {
+        use ColumnType as T;
+        let numbers = [
+            T::I16,
+            T::I32,
+            T::Date,
+            T::I64,
+            T::Time,
+            T::Timestamp,
+            T::TimestampTz,
+            T::F32,
+            T::F64,
+            DECIMAL,
+            T::Uuid,
+        ];
+        let texts = [T::Text, T::Bytes];
+        let kinds = numbers.into_iter().map(|ty| (ty, 0));
+        let kinds = kinds.chain(
+            texts
+                .into_iter()
+                .flat_map(|ty| [0, 1, 2, 13, 40].map(|n| (ty, n))),
+        );
+        for kind in kinds {
+            for rows in [1, 300, 1_024, 1_100, 2_048] {
+                for most in [0, 2] {
+                    for nulls in [false, true] {
+                        let column = column(kind, rows, (most, 5), nulls);
+                        let data = encoded(&column);
+                        let view = ColumnView::parse(&data).unwrap();
+                        let no_bits = codes_of(&view, 0).unwrap().only_patches().is_some();
+                        assert_eq!(no_bits, most == 0 || rows == 1, "{kind:?} {rows}");
+                        let mut row = 0;
+                        for batch in batches(&data, kind.0) {
+                            for index in 0..batch.len() {
+                                assert_eq!(batch.get(index), column.get(row), "{kind:?} {row}");
+                                row += 1;
+                            }
+                        }
+                        assert_eq!(row, rows);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last two bytes of these columns are the code of the last row that has not code 0.
+    #[test]
+    fn a_code_past_the_entries_is_refused_when_codes_take_no_bits() {
+        for kind in [
+            (ColumnType::I64, 0),
+            (ColumnType::Text, 1),
+            (ColumnType::Text, 13),
+        ] {
+            let mut data = encoded(&column(kind, 1_024, (0, 5), false));
+            let row = (0..1_024)
+                .rev()
+                .find(|row| row % 97 == 5 && row % 5 > 0)
+                .unwrap();
+            let end = data.len();
+            for code in [5u16, u16::MAX] {
+                data[end - 2..].copy_from_slice(&code.to_le_bytes());
+                let mut out = ColumnVector::new(kind.0);
+                let error = Dictionary.decode_batch(&data, 0, &mut out).unwrap_err();
+                assert!(out.is_empty());
+                assert_eq!(error, no_entry(&ColumnView::parse(&data).unwrap(), 0));
+                assert_eq!(Dictionary.decode_one(&data, row), Err(error));
+            }
+        }
+    }
+
+    /// A slot behind the last row is not read, whatever stands there.
+    #[test]
+    fn a_code_behind_the_last_row_does_not_count() {
+        for kind in [
+            (ColumnType::I64, 0),
+            (ColumnType::Text, 1),
+            (ColumnType::Text, 13),
+        ] {
+            let whole = column(kind, 300, (0, 5), false);
+            let mut data = encoded(&whole);
+            let view = ColumnView::parse(&data).unwrap();
+            let count = codes_of(&view, 0).unwrap().patch_count();
+            // The positions stand in front of the codes, both padded to 8 bytes.
+            let end = data.len();
+            let last = end - 2 * count - round8(2 * count) + 2 * (count - 1);
+            let position = u16::from_le_bytes([data[last], data[last + 1]]);
+            data[last..last + 2].copy_from_slice(&1_000u16.to_le_bytes());
+            data[end - 2..].copy_from_slice(&u16::MAX.to_le_bytes());
+            let [batch] = batches(&data, kind.0).try_into().unwrap();
+            for row in 0..300 {
+                let want = if row == usize::from(position) {
+                    value(kind.0, 0, kind.1)
+                } else {
+                    whole.get(row).unwrap()
+                };
+                assert_eq!(batch.get(row), Ok(want), "{kind:?} {row}");
+            }
+        }
     }
 }

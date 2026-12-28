@@ -10,7 +10,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, PRELUDE_BYTES, StorageClass, as_i16, as_i16_mut, as_i32, as_i32_mut,
     as_i64, as_i64_mut, column_len, decode_or_clear, fill_nulls,
 };
-use crate::encoding::packed::{Packed, SLOTS, packed_size, write_packed};
+use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
 use kernels::unpack::Lane;
 
@@ -212,10 +212,13 @@ fn read_batch<I: Integer>(
 ) -> Result<()> {
     let bytes = view.batch(batch)?;
     let packed = whole_packed::<I::Lane>(bytes, with_reference, view.batch_offset(batch))?;
-    let mut numbers = [I::Lane::default(); SLOTS];
-    packed.unpack(&mut numbers)?;
     let rows = view.batch_rows(batch).len();
-    I::values_mut(&mut out.data)?.extend(numbers.iter().take(rows).map(|&n| I::from_lane(n)));
+    let to = I::values_mut(&mut out.data)?;
+    with_slots(|numbers| {
+        packed.unpack(numbers)?;
+        to.extend(numbers.iter().take(rows).map(|&n| I::from_lane(n)));
+        Ok(())
+    })?;
     view.finish_batch(batch, out)
 }
 
