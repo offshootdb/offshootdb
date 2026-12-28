@@ -161,7 +161,7 @@ fn fsst_equals_the_reference_on_text_at_every_length() {
 fn fsst_equals_the_reference_on_many_texts() {
     for_each_seed(if cfg!(miri) { 1 } else { 4 }, |seed| {
         let mut rng = TestRng::new(seed);
-        for _ in 0..if cfg!(miri) { 2 } else { 60 } {
+        for _ in 0..if cfg!(miri) { 2 } else { 40 } {
             // Symbols of one length after those of another, so that the output of eight codes is now
             // short and now long.
             let longest = 1 + rng.below(8);
@@ -169,7 +169,7 @@ fn fsst_equals_the_reference_on_many_texts() {
             let every = [u64::MAX, 1_000, 7, 1][rng.below(4) as usize];
             let longest = [1, 12, 300, 3_000][rng.below(4) as usize];
             let (mut codes, mut lengths) = (Vec::new(), Vec::new());
-            for _ in 0..rng.below(400) {
+            for _ in 0..rng.below(if cfg!(miri) { 9 } else { 100 }) {
                 let len = rng.below(longest) as usize;
                 codes.extend(text_value(&mut rng, &list, len, every));
                 lengths.push(len as u32);

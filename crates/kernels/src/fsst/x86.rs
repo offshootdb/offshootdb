@@ -48,7 +48,7 @@ mod avx512 {
     /// The groups of a chunk, and one behind them that says where the chunk ends.
     const PLACES: usize = CHUNK / GROUP + 1;
     /// Fewer codes than these are not worth the planes.
-    const FEWEST: usize = 256;
+    const FEWEST: usize = 128;
     /// Behind a chunk that gave more bytes than this for each group, the next one stores whole
     /// registers. Then too many groups have over 32 bytes, which nobody can guess.
     const LONG_GROUPS: usize = 18;
@@ -397,14 +397,18 @@ mod avx512 {
                 return None;
             }
             whole_stores = (at - before) * GROUP > chunk.len() * LONG_GROUPS;
-            ends.of_chunk(chunk.len(), |here| {
-                // An escape there takes the first code of the next value.
-                let before = here.checked_sub(1).and_then(|before| chunk.get(before));
-                if escaped && before == Some(&ESCAPE) {
-                    return None;
-                }
-                groups.start_of(here)
-            })?;
+            if escaped {
+                ends.of_chunk(chunk.len(), |here| {
+                    // An escape there takes the first code of the next value.
+                    let before = here.checked_sub(1).and_then(|before| chunk.get(before));
+                    if before == Some(&ESCAPE) {
+                        return None;
+                    }
+                    groups.start_of(here)
+                })?;
+            } else {
+                ends.of_chunk(chunk.len(), |here| groups.start_of(here))?;
+            }
         }
         ends.finish(bytes.len())
     }

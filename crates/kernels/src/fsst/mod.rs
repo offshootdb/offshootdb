@@ -109,28 +109,37 @@ impl Symbols {
     /// before its first code, which is much of the work for a short batch. So it fills a table that
     /// stands where it is used, as moving one costs as much as reading it.
     pub fn read(&mut self, lens: &[u8], bytes: &[u8]) -> Option<usize> {
-        if lens.len() > usize::from(ESCAPE) || self.dense > 0 {
+        // Looked at together, so that the loop below has no more than a load, a mask and a store.
+        let (shortest, longest) = lens.iter().fold((1, 0), |(shortest, longest), &len| {
+            (len.min(shortest), len.max(longest))
+        });
+        if lens.len() > usize::from(ESCAPE)
+            || self.dense > 0
+            || shortest == 0
+            || usize::from(longest) > MAX_SYMBOL_BYTES
+        {
             return None;
         }
-        let (mut at, mut zeros) = (0, 0);
-        let places = self.words.iter_mut().zip(&mut self.lens);
-        for ((symbol, place), &len) in places.zip(lens) {
-            let (len_bytes, rest) = (usize::from(len), bytes.get(at..)?);
-            let kept = BYTES_OF.get(len_bytes).copied().filter(|&kept| kept > 0)?;
+        self.lens.get_mut(..lens.len())?.copy_from_slice(lens);
+        let mut at = 0;
+        for (symbol, &len) in self.words.iter_mut().zip(lens) {
+            let rest = bytes.get(at..)?;
             let word = match rest.first_chunk() {
                 Some(&word) => u64::from_le_bytes(word),
                 None => {
+                    let rest = rest.get(..usize::from(len))?;
                     let mut word = [0; MAX_SYMBOL_BYTES];
-                    word.get_mut(..len_bytes)?
-                        .copy_from_slice(rest.get(..len_bytes)?);
+                    word.get_mut(..rest.len())?.copy_from_slice(rest);
                     u64::from_le_bytes(word)
                 }
             };
-            *symbol = word & kept;
-            *place = len;
-            zeros |= zero_bytes(word | !kept);
-            at += len_bytes;
+            *symbol = word & BYTES_OF.get(usize::from(len)).copied()?;
+            at += usize::from(len);
         }
+        let zeros = bytes
+            .get(..at)?
+            .iter()
+            .fold(0u8, |zeros, &byte| zeros | u8::from(byte == 0));
         self.no_zeros = zeros == 0;
         self.dense = lens.len() as u8;
         Some(at)
@@ -274,17 +283,23 @@ impl<'a> Ends<'a> {
         len: usize,
         mut place: impl FnMut(usize) -> Option<usize>,
     ) -> Option<()> {
+        // Everything that changes for each value is held here and not in `self`: what is written to
+        // the free memory could change `self` for all that the compiler knows.
         let mut next = self.next;
-        let free = self.to.spare_capacity_mut().iter_mut();
-        let mut free = free.skip(self.written);
+        let mut lengths = self.lengths.clone();
+        let free = self.to.spare_capacity_mut().get_mut(self.written..)?;
+        let left = free.len();
+        let mut free = free.iter_mut();
         while next <= len {
-            free.next()?.write(place(next)? as u32);
-            self.written += 1;
-            next = match self.lengths.next() {
+            let end = place(next)?;
+            free.next()?.write(end as u32);
+            next = match lengths.next() {
                 Some(&len) => next.wrapping_add(len as usize),
                 None => usize::MAX,
             };
         }
+        self.written += left - free.len();
+        self.lengths = lengths;
         self.next = if next == usize::MAX { next } else { next - len };
         Some(())
     }
