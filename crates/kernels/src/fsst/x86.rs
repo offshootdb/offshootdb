@@ -49,8 +49,9 @@ mod avx512 {
     const PLACES: usize = CHUNK / GROUP + 1;
     /// Fewer codes than these are not worth the planes.
     const FEWEST: usize = 256;
-    /// A chunk with more groups of over 32 bytes than this stores whole registers in the next one.
-    const MANY_LONG: usize = 4;
+    /// Behind a chunk that gave more bytes than this for each group, the next one stores whole
+    /// registers. Then too many groups have over 32 bytes, which nobody can guess.
+    const LONG_GROUPS: usize = 18;
 
     pub(super) fn expand(
         symbols: &Symbols,
@@ -159,7 +160,9 @@ mod avx512 {
         }
     }
 
-    /// The symbols of 64 codes, eight in a register, zeros behind each. An escape and a place
+    /// The symbols of 64 codes, zeros behind each: in the first four registers their bytes 0 to 3, in
+    /// the others 4 to 7. Register `n` of both has groups `2 * n` and `2 * n + 1` of eight codes, in
+    /// the lower and in the upper half of every 16 bytes. An escape and a place
     /// without a code give no byte. `carry` is 1 when the code in front of these is an escape, and
     /// is then what it is for the next 64. `escaped` becomes true when there is an escape. `None` for
     /// a code without a symbol, and for an escaped
@@ -174,7 +177,7 @@ mod avx512 {
         order: __m512i,
         carry: &mut u64,
         escaped: &mut bool,
-    ) -> Option<[__m512i; GROUP]> {
+    ) -> Option<([__m512i; 4], [__m512i; 4])> {
         let past = _mm512_cmpge_epu8_mask(codes, dense) & some;
         let mut literals = 0;
         if past | *carry != 0 {
@@ -204,36 +207,69 @@ mod avx512 {
             }
         }
         let [a, b, c, d, e, f, g, h] = found;
-        // Bytes to pairs, pairs to fours, fours to words. Each step takes the lower and the upper
-        // half of every 16 bytes, which `order` makes up for.
+        // Bytes to pairs and pairs to fours; the caller joins the fours to words. Each step takes the
+        // lower and the upper half of every 16 bytes, which `order` makes up for.
         let (ab, cd) = (_mm512_unpacklo_epi8(a, b), _mm512_unpacklo_epi8(c, d));
         let (ef, gh) = (_mm512_unpacklo_epi8(e, f), _mm512_unpacklo_epi8(g, h));
         let (ab_up, cd_up) = (_mm512_unpackhi_epi8(a, b), _mm512_unpackhi_epi8(c, d));
         let (ef_up, gh_up) = (_mm512_unpackhi_epi8(e, f), _mm512_unpackhi_epi8(g, h));
-        let first = [
-            _mm512_unpacklo_epi16(ab, cd),
-            _mm512_unpackhi_epi16(ab, cd),
-            _mm512_unpacklo_epi16(ab_up, cd_up),
-            _mm512_unpackhi_epi16(ab_up, cd_up),
-        ];
-        let last = [
-            _mm512_unpacklo_epi16(ef, gh),
-            _mm512_unpackhi_epi16(ef, gh),
-            _mm512_unpacklo_epi16(ef_up, gh_up),
-            _mm512_unpackhi_epi16(ef_up, gh_up),
-        ];
-        let [a, b, c, d] = first;
-        let [e, f, g, h] = last;
-        Some([
-            _mm512_unpacklo_epi32(a, e),
-            _mm512_unpackhi_epi32(a, e),
-            _mm512_unpacklo_epi32(b, f),
-            _mm512_unpackhi_epi32(b, f),
-            _mm512_unpacklo_epi32(c, g),
-            _mm512_unpackhi_epi32(c, g),
-            _mm512_unpacklo_epi32(d, h),
-            _mm512_unpackhi_epi32(d, h),
-        ])
+        Some((
+            [
+                _mm512_unpacklo_epi16(ab, cd),
+                _mm512_unpackhi_epi16(ab, cd),
+                _mm512_unpacklo_epi16(ab_up, cd_up),
+                _mm512_unpackhi_epi16(ab_up, cd_up),
+            ],
+            [
+                _mm512_unpacklo_epi16(ef, gh),
+                _mm512_unpackhi_epi16(ef, gh),
+                _mm512_unpacklo_epi16(ef_up, gh_up),
+                _mm512_unpackhi_epi16(ef_up, gh_up),
+            ],
+        ))
+    }
+
+    /// The bytes of eight symbols side by side, where they were in the register, and how many.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,popcnt,bmi2")]
+    #[inline]
+    fn close_gaps(words: __m512i) -> (u64, __m512i, usize) {
+        let kept = _mm512_test_epi8_mask(words, words);
+        let packed = _mm512_maskz_compress_epi8(kept, words);
+        (kept, packed, kept.count_ones() as usize)
+    }
+
+    /// The two groups of a pair of registers that `symbols_of` gives.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,popcnt,bmi2")]
+    #[inline]
+    fn both_groups(first: __m512i, last: __m512i) -> [__m512i; 2] {
+        [
+            _mm512_unpacklo_epi32(first, last),
+            _mm512_unpackhi_epi32(first, last),
+        ]
+    }
+
+    /// Writes the bytes of eight symbols side by side. Gives which of the 64 they were, and how many.
+    ///
+    /// # Safety
+    /// `to` must be valid for writes of 64 bytes.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,popcnt,bmi2")]
+    #[inline]
+    unsafe fn write_group(words: __m512i, to: *mut u8, whole: bool) -> (u64, usize) {
+        let (kept, packed, wrote) = close_gaps(words);
+        // SAFETY: the caller vouches for the 64 bytes that each of these writes at most.
+        unsafe {
+            if whole {
+                _mm512_storeu_si512(to.cast(), packed);
+            } else {
+                // Half a register passes from one cache line to the next half as often. Where most
+                // groups fit one, that saves more than the wrong guesses about the others cost.
+                _mm256_storeu_si256(to.cast(), _mm512_castsi512_si256(packed));
+                if wrote > 32 {
+                    _mm512_storeu_si512(to.cast(), packed);
+                }
+            }
+        }
+        (kept, wrote)
     }
 
     /// `None` for what [`expand`] has to look at more closely; `bytes` and `ends` may then hold a
@@ -266,58 +302,77 @@ mod avx512 {
         for chunk in codes.chunks(CHUNK) {
             growth.reserve(bytes, MAX_SYMBOL_BYTES * chunk.len());
             let to = bytes.as_mut_ptr();
-            let mut at = bytes.len();
-            let mut places = groups.starts.iter_mut().zip(&mut groups.kept);
-            let (mut long_groups, mut escaped) = (0, carry != 0);
-            for block in chunk.chunks(BLOCK) {
-                let some = u64::MAX >> (BLOCK - block.len());
-                // SAFETY: the mask reads as many bytes as `block` holds. The other places get the
+            let before = bytes.len();
+            let mut at = before;
+            let mut escaped = carry != 0;
+            let (blocks, rest) = chunk.as_chunks::<BLOCK>();
+            let starts = groups.starts.as_chunks_mut::<GROUP>().0.iter_mut();
+            let places = starts.zip(groups.kept.as_chunks_mut::<GROUP>().0);
+            for (block, (starts, kept)) in blocks.iter().zip(places) {
+                let codes = load(block);
+                let (first, last) = symbols_of(
+                    &planes,
+                    codes,
+                    u64::MAX,
+                    dense,
+                    order,
+                    &mut carry,
+                    &mut escaped,
+                )?;
+                let pairs = starts.as_chunks_mut::<2>().0.iter_mut();
+                let pairs = pairs.zip(kept.as_chunks_mut::<2>().0);
+                // One group is joined, closed up and written before the next is begun. When all are
+                // joined first, their masks do not fit the mask registers.
+                for ((&first, &last), (starts, kept)) in first.iter().zip(&last).zip(pairs) {
+                    let ([start, next_start], [mask, next_mask]) = (starts, kept);
+                    let mut wrote;
+                    // SAFETY: the codes of this chunk in front of a group wrote at most 8 bytes
+                    // each, and `reserve` made room for 8 bytes for every code of the chunk. So
+                    // there are 64 bytes from `at` on for each group of whole blocks.
+                    unsafe {
+                        *start = at;
+                        let words = _mm512_unpacklo_epi32(first, last);
+                        (*mask, wrote) = write_group(words, to.add(at), whole_stores);
+                        at = at.wrapping_add(wrote);
+                        *next_start = at;
+                        let words = _mm512_unpackhi_epi32(first, last);
+                        (*next_mask, wrote) = write_group(words, to.add(at), whole_stores);
+                        at = at.wrapping_add(wrote);
+                    }
+                }
+            }
+            if !rest.is_empty() {
+                let some = (1u64 << rest.len()) - 1;
+                // SAFETY: the mask reads as many bytes as `rest` holds. The other places get the
                 // escape, which gives no byte.
                 let codes = unsafe {
                     let none = _mm512_set1_epi8(ESCAPE as i8);
-                    _mm512_mask_loadu_epi8(none, some, block.as_ptr().cast())
+                    _mm512_mask_loadu_epi8(none, some, rest.as_ptr().cast())
                 };
-                let words =
+                let (first, last) =
                     symbols_of(&planes, codes, some, dense, order, &mut carry, &mut escaped)?;
-                let (whole, left) = (block.len() / GROUP, block.len() % GROUP);
-                for (group, (words, (start, kept))) in
-                    words.into_iter().zip(&mut places).enumerate()
-                {
-                    if group > whole || (group == whole && left == 0) {
-                        // Behind the last code. The first of these says where the chunk ends.
-                        (*start, *kept) = (at, 0);
-                        break;
-                    }
-                    let mask = _mm512_test_epi8_mask(words, words);
-                    let packed = _mm512_maskz_compress_epi8(mask, words);
-                    let wrote = mask.count_ones() as usize;
-                    // SAFETY: the codes of this chunk in front of the group wrote at most 8 bytes
-                    // each, and `reserve` made room for 8 bytes for every code of the chunk. So
-                    // there are 64 bytes from `at` on for a whole group, and `8 * left` for the
-                    // last one. `wrote` is at most that, as only its codes gave bytes.
-                    unsafe {
-                        let to = to.add(at);
-                        if group == whole {
-                            let mask = (1u64 << (GROUP * left)) - 1;
-                            _mm512_mask_storeu_epi8(to.cast(), mask, packed);
-                        } else if whole_stores {
-                            _mm512_storeu_si512(to.cast(), packed);
-                        } else {
-                            // Half a register passes from one cache line to the next half as often.
-                            // Where most groups fit one, that saves more than the wrong guesses
-                            // about the others cost.
-                            _mm256_storeu_si256(to.cast(), _mm512_castsi512_si256(packed));
-                            if wrote > 32 {
-                                _mm512_storeu_si512(to.cast(), packed);
-                            }
-                        }
-                    }
-                    long_groups += usize::from(wrote > 32);
+                let words = first
+                    .iter()
+                    .zip(&last)
+                    .flat_map(|(&first, &last)| both_groups(first, last));
+                let done = blocks.len() * GROUP;
+                let places = groups.starts.iter_mut().zip(&mut groups.kept).skip(done);
+                let counts = (0..rest.len()).step_by(GROUP).map(|at| rest.len() - at);
+                for ((words, (start, kept)), count) in words.zip(places).zip(counts) {
+                    let (mask, packed, wrote) = close_gaps(words);
+                    let room = u64::MAX >> (BLOCK - GROUP * count.min(GROUP));
+                    // SAFETY: as above, but there are only 8 bytes for each code that is left. The
+                    // mask writes no others, and `wrote` is not more, as only those codes gave any.
+                    unsafe { _mm512_mask_storeu_epi8(to.add(at).cast(), room, packed) };
                     (*start, *kept) = (at, mask);
                     at = at.wrapping_add(wrote);
                 }
             }
-            if let Some((start, kept)) = places.next() {
+            // Behind the last code, for a value that ends there.
+            let last = chunk.len().div_ceil(GROUP);
+            if let (Some(start), Some(kept)) =
+                (groups.starts.get_mut(last), groups.kept.get_mut(last))
+            {
                 (*start, *kept) = (at, 0);
             }
             // SAFETY: the codes wrote every byte up to `at` without a gap, as each group starts
@@ -328,7 +383,7 @@ mod avx512 {
             if at - base > most {
                 return None;
             }
-            whole_stores = long_groups > MANY_LONG;
+            whole_stores = (at - before) * GROUP > chunk.len() * LONG_GROUPS;
             ends.of_chunk(chunk.len(), |here| {
                 // An escape there takes the first code of the next value.
                 let before = here.checked_sub(1).and_then(|before| chunk.get(before));
