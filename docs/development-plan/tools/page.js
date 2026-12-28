@@ -2,7 +2,7 @@
   const pages = [...document.querySelectorAll('.page')], links = [...document.querySelectorAll('nav a')], pick = document.getElementById('pick');
   const show = () => {
     const hash = location.hash.slice(1), target = hash && document.getElementById(hash);
-    const page = target ? target.closest('.page') : null, id = page ? page.id : 'start';
+    const page = target ? target.closest('.page') : null, id = page ? page.id : 'progress';
     for (const p of pages) p.hidden = p.id !== id;
     for (const a of links) a.dataset.page === id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
     pick.value = id;

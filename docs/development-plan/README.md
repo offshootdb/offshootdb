@@ -1,6 +1,6 @@
 # OffshootDB: development plan
 
-Prepared 23 December 2026, and reordered on 24 December so that servers are rented for as few hours as possible. This breaks `DATABASE_SPEC.md` into <!--n:milestones-->27 milestones and <!--n:slices-->215 slices. Each slice is one piece of work for one Claude Code session on Sonnet 5.6, with a prompt ready to paste. <!--n:hand-->26 of the slices are done by you.
+Prepared 23 December 2026, and reordered on 24 December so that servers are rented for as few hours as possible. What is done and what comes next is in [Where we stand](PROGRESS.md). This breaks `DATABASE_SPEC.md` into <!--n:milestones-->27 milestones and <!--n:slices-->215 slices. Each slice is one piece of work for one Claude Code session on Sonnet 5.6, with a prompt ready to paste. <!--n:hand-->26 of the slices are done by you.
 
 PHASE-MAP
 
@@ -59,7 +59,7 @@ Six short windows, and nothing between them. The rules are in [contracts A12](00
 | In every slice | The tests the prompt names, and `cargo xtask check` for the crates it changed | The session |
 | At every merge | All tests, 200 crash seeds per suite, short fuzzing, golden files, licence check, on three platforms | CI |
 | Every night of work | The long run: an hour of fuzzing per group, 20,000 new crash seeds per suite, slow tests | Your own computer, for nothing |
-| Every week | On x86_64: memory sanitizers, fuzzing of the block format, client and backup suites | Hosted CI, at most about 14 dollars a month (assumed) |
+| Every week | On x86_64: memory sanitizers, fuzzing of the block format, client and backup suites | Hosted CI, free since the repository is public |
 | After every milestone | The milestone check | You |
 | Before every rental | The rehearsal in the Linux VM, the planted faults, for Gates 3 and 4 seven green long runs | You |
 | After every phase | The gate, at least three full runs. From Gate 3 on, also the speed of this commit against that of the last gate, on the same server | You, in a rental window |
@@ -77,7 +77,7 @@ Six short windows, and nothing between them. The rules are in [contracts A12](00
 | [M06 · Memory budget, index, filters and compaction](M06-memory-index-compaction.md) | 12 | 0 | 4 | M05 | it is merged and the milestone check below has passed. Only later milestones use it until Gate 2 approves the storage engine. |
 | [M07 · Branches](M07-branches.md) | 11 | 0 | 6 | M06 | it is merged, the milestone check below has passed and Gate 2 approves it. Until then `experimental.branches` stays off by default. |
 | [M08 · Encryption, safe retries and audit](M08-encryption-retries-audit.md) | 9 | 1 | 6 | M06 | Gate 2 is approved (contracts B22). Until then all three switches stay off, and no real data is stored with encryption on before an outside cryptographer has read `docs/encryption.md`. |
-| [M09 · Storage gate, Gate 2](M09-storage-gate.md) | 9 | 1 | 6 | M07, M08 | the owner records a go at Gate 2 in M09-S6 and M09-S7 is merged. Until then nothing in M10 starts, and the repository stays private. |
+| [M09 · Storage gate, Gate 2](M09-storage-gate.md) | 9 | 1 | 6 | M07, M08 | the owner records a go at Gate 2 in M09-S6 and M09-S7 is merged. Until then nothing in M10 starts. |
 | [M10 · SQL core](M10-sql-core.md) | 11 | 1 | 6 | M09 (Gate 2 approved) | it is merged and the milestone check below has passed. There is no server yet, so only programs that link the crate and the example shell can use it. Users reach it with M12, after Gate 3. |
 | [M11 · Planner, joins, indexes and constraints](M11-planner-joins-indexes.md) | 11 | 0 | 4 | M10 | it is merged and the milestone check below has passed. Until M12 adds a server, only programs that link the crate and the example shell can use it. Users reach it after Gate 3. |
 | [M12 · Transactions, server and sign-in](M12-transactions-server.md) | 10 | 1 | 5 | M11 | Gate 3 is approved. Until then the server starts only with `experimental.server` on, and `SERIALIZABLE` works only with `experimental.serializable` on. |
@@ -150,8 +150,8 @@ These came up while the plan was written. None blocks M01.
 **Start early, because they take time**
 
 - **BranchBench has no licence.** Gate 3 in the spec needs it, and its repository showed no licence on 23 December 2026. Ask the authors for permission to run it, add an adapter and publish results. Without a yes, M17-S4 cannot start.
-- **GitHub plan and CI cost.** A free plan may not protect `main` in a private organisation repository, and macOS runners cost much more per minute than Linux. Decided in M01-S1. The whole nightly work on hosted machines would cost about 300 dollars a month by Gate 3 (assumed), so the long run stays on your own computer (contracts A9).
-- **Lawyer:** the FSL text, the copyright holder and the contributor agreement. Coding can start before this. Going public cannot.
+- **GitHub plan and CI cost.** Settled on 26 December 2026: the repository is public, so `main` is protected and hosted CI is free. The long run stays on your own computer (contracts A9).
+- **Lawyer:** the FSL text, the copyright holder and the contributor agreement. Coding can start before this. You made the repository public on 26 December 2026 with the licence as it stands, so what the lawyer has not confirmed is still open.
 - **Outside reviews:** the encryption design (M08-S2) before anyone stores real data, and sign-in and access (M12-S6) before a public release.
 
 **Your decisions, with the default the plan uses**
