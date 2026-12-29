@@ -103,7 +103,7 @@ impl Symbols {
     /// Puts the symbols that stand one after another at the start of `bytes`, that of code 0 first,
     /// into this table, which has none, and gives the bytes they take. `lens` says how long each
     /// is. `None` for over 255 symbols, for one of no or over 8 bytes, and when `bytes` ends inside
-    /// them.
+    /// them; the table is then of no use.
     ///
     /// It does what [`Symbols::new`] does, for a table as the format stores it. A batch reads one
     /// before its first code, which is much of the work for a short batch. So it fills a table that

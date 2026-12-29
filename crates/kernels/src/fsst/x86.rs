@@ -162,11 +162,12 @@ mod avx512 {
 
     /// The symbols of 64 codes, zeros behind each: in the first four registers their bytes 0 to 3, in
     /// the others 4 to 7. Register `n` of both has groups `2 * n` and `2 * n + 1` of eight codes, in
-    /// the lower and in the upper half of every 16 bytes. An escape and a place
-    /// without a code give no byte. `carry` is 1 when the code in front of these is an escape, and
-    /// is then what it is for the next 64. `escaped` becomes true when there is an escape. `None` for
-    /// a code without a symbol, and for an escaped
-    /// 255 or zero.
+    /// the lower and in the upper half of every 16 bytes. An escape and a place without a code give
+    /// no byte.
+    ///
+    /// `some` has a bit for each code that counts. `carry` is 1 when the code in front of these is an
+    /// escape, and is then what it is for the next 64. `escaped` becomes true when there is an
+    /// escape. `None` for a code without a symbol, and for an escaped 255 or zero.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,popcnt,bmi2")]
     #[inline]
     fn symbols_of(
@@ -300,7 +301,7 @@ mod avx512 {
         // Every code from here on is an escape or has no symbol.
         let dense = _mm512_set1_epi8(symbols.dense as i8);
         // Place `16 * lane + 2 * group + one` takes code `8 * group + 2 * lane + one`, so that the
-        // three steps of `symbols_of` end with the codes of a group side by side.
+        // three steps that join neighbours end with the codes of a group side by side.
         let order = indexes(|at| GROUP * (at % 16 / 2) + 2 * (at / 16) + at % 2);
         let base = bytes.len();
         let growth = Growth::of(bytes, codes.len(), most);

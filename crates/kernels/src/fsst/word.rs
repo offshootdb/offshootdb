@@ -6,9 +6,9 @@
 //!
 //! The codes of all values are one stream, so where a value ends is no branch of the loop, but for
 //! long values, which [`run`] expands one after the other: a branch for each of them costs less than
-//! noting a place for each of their codes. Nor is an escape a branch: whether a code stands behind one is a bit that picks the upper half of the
-//! table. In real text up to one code in seven is an escape, and a branch on each cost more than
-//! everything else (`docs/decisions/M03-S12.md`).
+//! noting a place for each of their codes. Nor is an escape a branch: whether a code stands behind
+//! one is a bit that picks the upper half of the table. In real text up to one code in seven is an
+//! escape, and a branch on each cost more than everything else (`docs/decisions/M03-S12.md`).
 
 use super::{CHUNK, ESCAPE, Ends, Growth, MAX_SYMBOL_BYTES, NO_SYMBOL, Symbols, Table, scalar};
 
