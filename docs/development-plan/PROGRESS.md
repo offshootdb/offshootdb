@@ -1,18 +1,19 @@
 # Where we stand
 
-Phase 1 is almost built. Gate 1 is what blocks the rest: two of its rules are not safe yet. Hot decoding has to be 3 times as fast as Parquet: with M03-S15 every dataset is over it on the x86_64 processors tried that have AVX-512, but for `nyc-yellow-taxi` on Intel Ice Lake, and `orders` has little margin. One row from a hot block takes too long on Intel. The three slices left in this phase are yours and need the rented server, so nothing is rented until both rules are met in a rehearsal.
+Phase 1 is almost built. Gate 1 is what blocks the rest: two of its rules are not safe yet. Hot decoding has to be 3 times as fast as Parquet: with M03-S15 every dataset is over it on the x86_64 processors tried that have AVX-512, but for `nyc-yellow-taxi` on Intel Ice Lake, and `orders` has little margin. One row from a hot block takes too long on Intel. The three slices left in this phase are yours and need the rented server, so no window starts until both rules are met in a rehearsal.
 
 ## Being worked on
 
-Nothing at the moment.
+- **A short test on the server that the plan names first** is written and tried in the Linux VM. It waits for you to rent the server for about two hours.
 
 ## What comes next
 
-1. **`nyc-yellow-taxi` on Ice Lake,** at 2.75. The first server the plan names has an Intel E-2388G, a Rocket Lake, whose core comes from Ice Lake. It has not been tried, so this is the best guess of what the gate would show there.
-2. **One row from a hot block.** Its slowest 1% took 24 to 36 microseconds on Intel, over the limit of 20. The faster checksum brought Zen 4 from 20 to 22 down to 18 to 20, and Intel Granite Rapids to 24 to 26. The machines were shared, which makes this worse than it is, so it needs a machine of its own to be known.
-3. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
-4. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
-5. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
+1. **The short server test.** Rent a Vultr `vbm-8c-132gb-v2` (Intel E-2388G, 0.479 dollars an hour on 29 December 2026), start `server-test/run.sh`, and delete the server when it says FINISHED. It times decoding and single rows with the code of gate 1, at a small scale and at the gate's, and shows what takes the time. It counts for no gate. The next two points depend on what it says.
+2. **`nyc-yellow-taxi` on Ice Lake,** at 2.75. The first server the plan names has an Intel E-2388G, a Rocket Lake, whose core comes from Ice Lake. It has not been tried, so this is the best guess of what the gate would show there.
+3. **One row from a hot block.** Its slowest 1% took 24 to 36 microseconds on Intel, over the limit of 20. The faster checksum brought Zen 4 from 20 to 22 down to 18 to 20, and Intel Granite Rapids to 24 to 26. The machines were shared, which makes this worse than it is, so it needs a machine of its own to be known.
+4. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
+5. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
+6. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
 
 ## Decisions that wait for you
 
