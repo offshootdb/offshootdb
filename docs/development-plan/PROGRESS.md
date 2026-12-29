@@ -1,15 +1,15 @@
 # Where we stand
 
-Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot decoding at 3 times the speed of Parquet, is still missed on `main` on the four datasets with much text on x86_64, the processor it runs on, and `events` is right at the limit on Intel. M03-S15 mends most of it and waits for your answers below. The three slices left in this phase are yours and need the rented server, so nothing is rented until that rule is met in a rehearsal.
+Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot decoding at 3 times the speed of Parquet, is still missed on `main` on the four datasets with much text on x86_64, the processor it runs on, and `events` is right at the limit on Intel. M03-S15 mends most of it and waits for your merge. The three slices left in this phase are yours and need the rented server, so nothing is rented until that rule is met in a rehearsal.
 
 ## Being worked on
 
-- **M03-S15** is built, on a branch of its own that is not merged: faster decoding of text without a change to the format. It is not in the plan. The owner asked for it. One test fails with it, which is yours to decide on.
-- **Two faults in the benchmark tool** are fixed on a branch of their own: a rival's settings were read before it had settled, and "Where we lose" left out sizes.
+- **M03-S15** is built and waits for your merge: faster decoding of text and a faster checksum, without a change to the format. It is not in the plan. The owner asked for it.
+- **Two faults in the benchmark tool** are fixed and wait for your merge: a rival's settings were read before it had settled, and "Where we lose" left out sizes.
 
 ## What comes next
 
-1. **Merge M03-S15,** once you have answered the questions below. With it and its faster checksum, all six datasets are over 3 times Parquet on Intel Granite Rapids and Zen 4 (on Zen 5 without that checksum too), and all but `nyc-yellow-taxi` on Intel Ice Lake.
+1. **Merge M03-S15** and the fixes of the benchmark tool. With M03-S15, all six datasets are over 3 times Parquet on Intel Granite Rapids and Zen 4 (on Zen 5 even without its faster checksum), and all but `nyc-yellow-taxi` on Intel Ice Lake.
 2. **`nyc-yellow-taxi` on Ice Lake,** at 2.75. The first server the plan names has an Intel E-2388G, a Rocket Lake, whose core comes from Ice Lake. It has not been tried, so this is the best guess of what the gate would show there.
 3. **One row from a hot block.** Its slowest 1% took 24 to 36 microseconds on Intel, over the limit of 20. The faster checksum brought Zen 4 from 20 to 22 down to 18 to 20, and Intel Granite Rapids to 24 to 26. The machines were shared, which makes this worse than it is, so it needs a machine of its own to be known.
 4. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
@@ -18,10 +18,6 @@ Phase 1 is almost built. Gate 1 is what blocks the rest: one of its rules, hot d
 
 ## Decisions that wait for you
 
-- **The faster checksum of M03-S15:** it gives the same checksums, so no stored byte changes, but contracts A7 says that this kernel has no version of its own for x86_64. Without it `orders` stays at 2.87 to 2.93 on Zen 4 and Granite Rapids.
-- **A test that M03-S15 breaks:** it asks that cold blocks hold less than a quarter of the padding of hot ones. They now hold 3,465 bytes against 4,158, while the cold blocks as a whole became 11% smaller. A limit on padding as a share of the block would say what is meant. It is 2% now.
-- **Slower writing with M03-S15:** hot tables take 24 to 55% longer to build where there is much text, and cold ones 9 to 25%.
-- **Hot text:** stay with compressed text. With M03-S15 it no longer has to be stored plain, which would take 1.2 to 2.0 times the memory for a whole table.
 - **Block size of cold blocks:** 64 KB now. 128 KB makes every cold table smaller and gives `oasst1` a margin against RocksDB, but a cold read fetches twice as much (spec section 13).
 - **Two texts to correct:** the table of spec 6.5 says "Same" for numbers in cold blocks, and contracts B3 lists the encoding ids up to 14. M03-S13 added 15 to 17.
 - **BranchBench:** ask its authors for permission. M17-S4 cannot start without a yes.
@@ -50,7 +46,7 @@ The processor matters much. Decoding, times Parquet, on each that was tried:
 | Intel Xeon 8370C, Ice Lake | 2.96 | 2.72 | 2.44 | 2.19 | 1.64 | 2.42 |
 | Apple M1 Pro, Linux | 3.89 | 3.05 | 3.02 | 2.46 | 1.99 | 2.27 |
 
-With M03-S15, which is not merged, measured on 28 and 29 December. The last three lines have its faster checksum too. Each processor was run once, but Granite Rapids four times without the checksum, and there the lowest is given:
+With M03-S15, measured on 28 and 29 December. The first five lines are without its faster checksum and the last three with it. Each processor was run once, but Granite Rapids four times without the checksum, and there the lowest is given:
 
 | Processor | events | taxi | chat | oasst1 | toolcalls | orders |
 |---|---|---|---|---|---|---|
@@ -69,4 +65,5 @@ The fourth rule, one row from a hot block in under 20 microseconds at p99, is no
 
 - **The repository is public** since 26 December 2026, before Gate 2 as the plan had it. `main` is protected: a pull request and a green `ci-ok` are needed, for administrators too. Hosted CI is free for a public repository.
 - **Slices were added to M03** because a rehearsal missed two rules of Gate 1: M03-S12 made hot decoding about twice as fast, M03-S13 made cold blocks smaller, so that every size rule is met, and M03-S14 made numbers and text decode faster again. M03-S13 changed `docs/format.md`, and the owner's merge signed it.
+- **Hot text stays compressed.** You decided it on 29 December 2026, with three more things about M03-S15: the checksum gets a version for AVX-512 (contracts A7), a test limits the padding of cold blocks to 5% of their bytes where it compared it with that of hot ones, and hot tables may take 24 to 55% longer to build where there is much text.
 - **M09-S7 needs a new prompt** before it runs: it still writes a checklist for going public.
