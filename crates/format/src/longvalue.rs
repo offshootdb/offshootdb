@@ -32,6 +32,17 @@ pub struct LongRef {
 pub trait LongValues {
     /// Puts the whole value into `out`, replacing what it held.
     fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()>;
+
+    /// Appends the whole value to `out`. On an error `out` may hold a part of it.
+    ///
+    /// A batch puts its long values together with this. A source that has the chunk blocks in
+    /// memory saves a copy with [`append_long`].
+    fn append(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()> {
+        let mut value = Vec::new();
+        self.read(at, &mut value)?;
+        out.extend_from_slice(&value);
+        Ok(())
+    }
 }
 
 /// The bytes of the long value table of a column with `count` long values.
@@ -167,9 +178,20 @@ pub fn decode_long(
     out: &mut Vec<u8>,
 ) -> Result<()> {
     out.clear();
+    append_long(stored, opener, at, out)
+}
+
+/// [`decode_long`] behind what `out` holds, which stays. On an error `out` is as it was.
+pub fn append_long(
+    stored: &[u8],
+    opener: Option<&dyn Opener>,
+    at: &LongRef,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let start = out.len();
     let result = read_chunks(stored, opener, at, out);
     if result.is_err() {
-        out.clear();
+        out.truncate(start);
     }
     result
 }
@@ -187,6 +209,7 @@ fn read_chunks(
         ));
     }
     let value_len = at.value_len as usize;
+    let first = out.len();
     let mut scratch = Vec::new();
     // Where the next chunk block starts.
     let mut start = 0;
@@ -221,7 +244,7 @@ fn read_chunks(
             return Err(wrong("a chunk of a value with another chunk count", 6));
         }
         let raw_len = u32_at(head, 8) as usize;
-        if !(1..=LONG_CHUNK_BYTES).contains(&raw_len) || raw_len > value_len - out.len() {
+        if !(1..=LONG_CHUNK_BYTES).contains(&raw_len) || raw_len > value_len - (out.len() - first) {
             return Err(wrong("a chunk of an impossible length", 8));
         }
         if ColumnId(u32_at(head, 16)) != at.column {
@@ -249,7 +272,7 @@ fn read_chunks(
     if start != stored.len() {
         return Err(corrupt("bytes behind the last chunk", start as u64));
     }
-    if out.len() != value_len {
+    if out.len() - first != value_len {
         return Err(corrupt(
             "chunks that do not add up to the value",
             start as u64,
@@ -506,5 +529,40 @@ mod tests {
         assert!(saves_enough(1 << 20, 0));
         assert!(!saves_enough(1, 1));
         assert!(!saves_enough(1, usize::MAX));
+    }
+
+    /// A source that has only `read`, as every one had before `append` came.
+    struct Reads(Vec<u8>);
+
+    impl LongValues for Reads {
+        fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()> {
+            decode_long(&self.0, None, at, out)
+        }
+    }
+
+    #[test]
+    fn a_value_is_appended_behind_what_is_there() {
+        let value = b"the same words again, ".repeat(100_000);
+        let mut stored = Vec::new();
+        let hot = Temperature::Hot;
+        let at = encode_long(&value, COLUMN, TABLE, hot, None, &mut stored).unwrap();
+        assert_eq!(at.chunks, 3);
+        let want = [&b"before"[..], &value].concat();
+
+        let mut out = b"before".to_vec();
+        append_long(&stored, None, &at, &mut out).unwrap();
+        assert!(out == want);
+        let mut out = b"before".to_vec();
+        Reads(stored.clone()).append(&at, &mut out).unwrap();
+        assert!(out == want);
+
+        // Damage in the last chunk leaves nothing of the two in front of it.
+        let last = stored.len() - 1;
+        stored[last] ^= 1;
+        let mut out = b"before".to_vec();
+        assert!(append_long(&stored, None, &at, &mut out).is_err());
+        assert_eq!(out, b"before");
+        assert!(decode_long(&stored, None, &at, &mut out).is_err());
+        assert_eq!(out, b"");
     }
 }

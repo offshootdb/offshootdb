@@ -2,6 +2,7 @@
 //! input and output reflected, start value and final XOR `0xFFFFFFFF`.
 
 mod scalar;
+mod x86;
 
 use crate::level;
 use std::sync::OnceLock;
@@ -34,7 +35,10 @@ impl Table {
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    vec![scalar::table(), library()]
+    [Some(scalar::table()), Some(library()), x86::table()]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The crate `crc32c`, which uses the CPU's instruction where there is one.
@@ -47,7 +51,10 @@ fn library() -> Table {
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), Some(library())))
+    ACTIVE.get_or_init(|| {
+        let wide = x86::table().unwrap_or_else(library);
+        level::choose(scalar::table(), Some(wide))
+    })
 }
 
 #[cfg(test)]

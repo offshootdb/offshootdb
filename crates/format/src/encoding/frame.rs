@@ -55,6 +55,10 @@ impl Encoding for Frame {
         }
         decode_one_packed(&view, row, true)
     }
+
+    fn decimal_bounds(&self, data: &[u8], batch: usize) -> Option<(i128, i128)> {
+        decimal::bounds(data, batch)
+    }
 }
 
 #[cfg(test)]

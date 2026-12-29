@@ -80,6 +80,31 @@ fn symbols(rng: &mut TestRng) -> List {
     (0..count).map(|_| symbol(rng)).collect()
 }
 
+/// Symbols without a zero byte, as those of text are, which one version has a loop of its own for.
+/// They have at most `longest` bytes.
+fn text_symbols(rng: &mut TestRng, longest: u64) -> List {
+    let count = 1 + rng.below(255) as usize;
+    let symbol = |rng: &mut TestRng| {
+        let len = 1 + rng.below(longest);
+        (0..len).map(|_| 1 + rng.below(255) as u8).collect()
+    };
+    (0..count).map(|_| symbol(rng)).collect()
+}
+
+/// [`value`] without an escape in front of a zero or of 255, which text never has.
+fn text_value(rng: &mut TestRng, list: &List, len: usize, every: u64) -> Vec<u8> {
+    let mut codes = value(rng, list, len, every);
+    let mut at = 0;
+    while at < codes.len() {
+        if codes[at] == ESCAPE {
+            codes[at + 1] = codes[at + 1].clamp(1, 254);
+            at += 1;
+        }
+        at += 1;
+    }
+    codes
+}
+
 /// Codes of the table with an escape in front of about one in `every`, never cut in half.
 fn value(rng: &mut TestRng, list: &List, len: usize, every: u64) -> Vec<u8> {
     let mut codes = Vec::with_capacity(len);
@@ -115,10 +140,69 @@ fn fsst_equals_the_reference_at_every_length() {
 }
 
 #[test]
+fn fsst_equals_the_reference_on_text_at_every_length() {
+    let mut rng = TestRng::new(5);
+    let lengths: Vec<usize> = if cfg!(miri) {
+        (255..=258).chain([1023, 1025, 2051]).collect()
+    } else {
+        (0..=LONGEST).collect()
+    };
+    for len in lengths {
+        // Without escapes, with some, and at every place where 64 codes end.
+        let longest = [2, 8][len % 2];
+        let list = text_symbols(&mut rng, longest);
+        let every = [u64::MAX, 300, 7][len % 3];
+        let codes = text_value(&mut rng, &list, len, every).into_boxed_slice();
+        check(&list, &codes, &[len as u32]);
+    }
+}
+
+#[test]
+fn fsst_equals_the_reference_on_many_texts() {
+    for_each_seed(if cfg!(miri) { 1 } else { 4 }, |seed| {
+        let mut rng = TestRng::new(seed);
+        for _ in 0..if cfg!(miri) { 2 } else { 40 } {
+            // Symbols of one length after those of another, so that the output of eight codes is now
+            // short and now long.
+            let longest = 1 + rng.below(8);
+            let list = text_symbols(&mut rng, longest);
+            let every = [u64::MAX, 1_000, 7, 1][rng.below(4) as usize];
+            let longest = [1, 12, 300, 3_000][rng.below(4) as usize];
+            let (mut codes, mut lengths) = (Vec::new(), Vec::new());
+            for _ in 0..rng.below(if cfg!(miri) { 9 } else { 100 }) {
+                let len = rng.below(longest) as usize;
+                codes.extend(text_value(&mut rng, &list, len, every));
+                lengths.push(len as u32);
+            }
+            check(&list, &codes, &lengths);
+            // One damaged code, or an escape that ends a value.
+            if !codes.is_empty() {
+                let at = rng.below(codes.len() as u64) as usize;
+                codes[at] = [254, ESCAPE][rng.below(2) as usize];
+                check(&list, &codes, &lengths);
+            }
+        }
+    });
+}
+
+#[test]
 fn fsst_equals_the_reference_at_every_alignment() {
+    for text in [false, true] {
+        at_every_alignment(text);
+    }
+}
+
+fn at_every_alignment(text: bool) {
     let mut rng = TestRng::new(2);
-    let list = symbols(&mut rng);
-    let codes = value(&mut rng, &list, 1_100, 7);
+    let (list, codes) = if text {
+        let list = text_symbols(&mut rng, 8);
+        let codes = text_value(&mut rng, &list, 1_100, 7);
+        (list, codes)
+    } else {
+        let list = symbols(&mut rng);
+        let codes = value(&mut rng, &list, 1_100, 7);
+        (list, codes)
+    };
     let symbols = table(&list);
     let (want, ends) = reference(&list, &codes, &[1_100]).unwrap();
     for shift in 0..64 {

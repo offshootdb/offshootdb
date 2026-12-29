@@ -91,3 +91,41 @@ fn crc_of_two_parts_is_that_of_the_whole_wherever_the_cut_is() {
         }
     });
 }
+
+/// A version of its own, where this machine has one, against the crate.
+#[test]
+fn crc_other_versions_equal_the_library_at_every_length_and_alignment() {
+    let (_, library) = plain_and_library();
+    for_each_seed(1, |seed| {
+        let mut rng = TestRng::new(seed);
+        let buffer = Aligned::random(&mut rng);
+        let long = rng.bytes(100_000);
+        for version in versions().split_off(2) {
+            for len in 0..=MAX_LEN {
+                for start in 0..ALIGNMENTS {
+                    let bytes = &buffer.0[start..start + len];
+                    let before = rng.next_u64() as u32;
+                    assert_eq!(
+                        version.crc32c(before, bytes),
+                        library.crc32c(before, bytes),
+                        "{}: {len} bytes at alignment {start}, going on from {before:#010x}",
+                        version.name()
+                    );
+                }
+            }
+            // As long as a block and longer.
+            for _ in 0..200 {
+                let from = rng.below(50_000) as usize;
+                let bytes = &long[from..][..rng.below(50_000) as usize];
+                let before = rng.next_u64() as u32;
+                assert_eq!(
+                    version.crc32c(before, bytes),
+                    library.crc32c(before, bytes),
+                    "{}: {} bytes from {from}, going on from {before:#010x}",
+                    version.name(),
+                    bytes.len()
+                );
+            }
+        }
+    });
+}

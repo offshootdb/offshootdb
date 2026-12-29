@@ -268,9 +268,10 @@ fn a_small_dataset_gives_every_metric_of_the_five_questions() {
         assert_eq!(runs_of(record, "q1_point_read", v.name).len(), 2);
         let hot = value(record, "q2_padding_bytes", v.name);
         assert!(hot > 0.0);
-        // The encodings of cold blocks store no padding (`docs/format.md` 6.4).
-        let cold = value(record, "q2_cold_padding_bytes", v.name);
-        assert!((0.0..hot / 4.0).contains(&cold), "{cold} cold, {hot} hot");
+        // The encodings of cold blocks alone store no padding (`docs/format.md` 6.4). FSST, which
+        // a cold text takes where it is smaller than zstd, pads the lengths of a short batch.
+        let cold = value(record, "q2_cold_padding_share", v.name);
+        assert!((0.0..0.05).contains(&cold), "{cold} of the cold bytes");
         let share = value(record, "q2_padding_share", v.name);
         assert!(share > 0.0 && share < 1.0, "{share}");
     }

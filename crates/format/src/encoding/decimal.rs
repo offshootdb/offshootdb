@@ -133,6 +133,16 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
         with_slots(|differences: &mut [u64; _]| {
             packed.unpack(differences)?;
             let differences = differences.iter().take(rows).copied();
+            // At least the largest difference, and found by a loop for wide registers.
+            let bound = differences.clone().fold(0, |bits, d| bits | d);
+            let reference_64 = i64::try_from(reference).ok();
+            if let Some(reference) =
+                reference_64.filter(|reference| reference.checked_add_unsigned(bound).is_some())
+            {
+                // Every sum fits 64 bits, which the compiler adds for several rows together.
+                to.extend(differences.map(|d| i128::from(reference.wrapping_add_unsigned(d))));
+                return Ok(());
+            }
             // The largest sum fits, so every sum does.
             let largest = differences.clone().max().unwrap_or(0);
             sum(reference, largest, view.batch_offset(batch))?;
@@ -141,6 +151,14 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
         })?;
         view.finish_batch(batch, out)
     })
+}
+
+/// The reference, and what it is with the largest difference that the width or a patch allows. A null
+/// row holds 0, which is within every precision, so it does not count.
+pub fn bounds(data: &[u8], batch: usize) -> Option<(i128, i128)> {
+    let (reference, differences) = parse(&view_of(data).ok()?, batch).ok()?;
+    let largest = differences.largest();
+    Some((reference, reference.checked_add(largest.into())?))
 }
 
 /// The value of one row as `Decimal` or `Null`.
@@ -206,6 +224,36 @@ mod tests {
             assert!(matches!(refused, Err(Error::InvalidArgument(_))));
             assert_eq!(out, [9], "nothing is written for a refused column");
         }
+    }
+
+    /// Sums on both sides of what 64 bits hold, as those that fit take a way of their own.
+    #[test]
+    fn values_around_the_ends_of_64_bits_come_back() {
+        let ends = [i64::MIN, 0, i64::MAX].map(i128::from);
+        for end in ends {
+            for start in [end - 5, end - 1, end, end + 1] {
+                let values: Vec<i128> = (0..9).map(|step| start + step * step).collect();
+                let bytes = encoded(values.clone());
+                let mut out = ColumnVector::new(DECIMAL);
+                decode_batch(&bytes, 0, &mut out).unwrap();
+                assert_eq!(out.data, ColumnData::Decimal(values), "from {start}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_value_lies_outside_the_bounds() {
+        // Without a patch, with one, and in the second batch.
+        let mut values: Vec<i128> = (0..2_000).map(|row| -700 + row % 8).collect();
+        values[1_500] = 1 << 40;
+        let bytes = encoded(values.clone());
+        assert_eq!(bounds(&bytes, 0), Some((-700, -693)));
+        let (low, high) = bounds(&bytes, 1).unwrap();
+        assert!(low <= -700 && (1 << 40..1 << 42).contains(&high));
+        assert_eq!(bounds(&bytes, 2), None);
+        // Bounds past the largest number are none.
+        let bytes = encoded(vec![i128::MAX - 2, i128::MAX]);
+        assert_eq!(bounds(&bytes, 0), None);
     }
 
     #[test]

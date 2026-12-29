@@ -169,7 +169,7 @@ Unknown keys are errors. Every setting has a default, a range and a one-line des
 
 ### A7. Kernels
 
-`crates/kernels/src/<kernel>/{mod,scalar,x86,neon}.rs`. `mod.rs` exports one safe function that checks its arguments and picks a version once per process. Each optimized version has a property test proving identical output to `scalar` on random input, all lengths from 0 to 2,100 and all alignments from 0 to 63. `KERNELS=scalar` forces the scalar versions. The checksum kernel has only `mod.rs` and `scalar.rs`, because the `crc32c` crate already uses the CPU instruction. Inline assembly needs a benchmark showing at least 20% over intrinsics on a real workload, recorded in the decision file.
+`crates/kernels/src/<kernel>/{mod,scalar,x86,neon}.rs`. `mod.rs` exports one safe function that checks its arguments and picks a version once per process. Each optimized version has a property test proving identical output to `scalar` on random input, all lengths from 0 to 2,100 and all alignments from 0 to 63. `KERNELS=scalar` forces the scalar versions. The checksum kernel has `mod.rs`, `scalar.rs` and an `x86.rs` for processors with AVX-512 and VPCLMULQDQ. It has no other version, because the `crc32c` crate already uses the CPU instruction. Inline assembly needs a benchmark showing at least 20% over intrinsics on a real workload, recorded in the decision file.
 
 ### A8. Benchmarks and the lab
 
@@ -318,7 +318,7 @@ impl<'a> BlockReader<'a> {
     pub fn with_long_values(self, source: &'a dyn LongValues) -> BlockReader<'a>;                 // without a source, a long value is an error, never an empty value
     pub fn long_ref(&self, column: ColumnId, row: u32) -> Result<Option<LongRef>>; pub fn decoded_bytes(&self, column: ColumnId, batch: usize) -> Result<usize>;
 }
-pub trait LongValues { fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()>; }
+pub trait LongValues { fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()>; fn append(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()>; }   // append has a default body that calls read
 pub fn open_kind<'a>(bytes: &'a [u8], kinds: &[u8], opener: Option<&dyn Opener>, scratch: &'a mut Vec<u8>) -> Result<OpenBlock<'a>>;   // same checks for the engine's own page kinds (M05-S3)
 pub fn frame_block(kind: u8, temperature: Temperature, header_len: u32, body: &[u8], sealer: Option<&dyn Sealer>) -> Result<Vec<u8>>;
 pub trait Encoding: Send + Sync {

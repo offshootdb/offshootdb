@@ -458,12 +458,20 @@ fn zero_nulls<T: Copy + Default>(values: &mut [T], width: usize, validity: &Bitm
 
 /// Makes the value of each null row empty.
 fn empty_nulls(values: &mut VarBytes, validity: &Bitmap) -> Result<()> {
-    // Our writer stores nothing for a null row, so there is most often nothing to move.
-    let ends = values.offsets.iter().zip(values.offsets.iter().skip(1));
-    if ends
-        .enumerate()
-        .all(|(row, (from, to))| from == to || validity.get(row))
-    {
+    // Our writer stores nothing for a null row, so there is most often nothing to move. Which rows
+    // are null is no branch, as nobody can guess it, and everything has the 32 bits of an offset, so
+    // that the compiler looks at several rows together.
+    let (starts, ends) = (&values.offsets, values.offsets.get(1..).unwrap_or_default());
+    let halves = validity.words().iter();
+    let halves = halves.flat_map(|&word| [word as u32, (word >> 32) as u32]);
+    let mut held = 0;
+    for ((starts, ends), present) in starts.chunks(32).zip(ends.chunks(32)).zip(halves) {
+        for ((start, end), row) in starts.iter().zip(ends).zip(0..32) {
+            let null = (present >> row & 1) ^ 1;
+            held |= (start ^ end) & null.wrapping_neg();
+        }
+    }
+    if held == 0 {
         return Ok(());
     }
     let mut emptied = VarBytes::new();
@@ -1294,6 +1302,33 @@ mod tests {
 
         let whole = ColumnVector::new(ColumnType::I32);
         assert!(matches!(fill_nulls(&whole), Ok(Cow::Borrowed(_))));
+    }
+
+    /// A null row that holds bytes, which our writer never makes, at every place around the ends of
+    /// the words that the check looks at.
+    #[test]
+    fn a_null_row_is_emptied_wherever_it_is() {
+        for null in (0..100).filter(|row| [0, 1, 31, 32, 33, 63, 64, 65, 99].contains(row)) {
+            let mut values = VarBytes::new();
+            let mut present = Bitmap::new();
+            for row in 0..100u8 {
+                values.push(&vec![row; usize::from(row % 3)]).unwrap();
+                present.push(row != null);
+            }
+            let mut want = values.clone();
+            empty_nulls(&mut want, &Bitmap::filled(100, true)).unwrap();
+            assert_eq!(want, values, "no null, nothing to do");
+            empty_nulls(&mut values, &present).unwrap();
+            for row in 0..100u8 {
+                let kept = want.get(usize::from(row)).filter(|_| row != null);
+                let got = values.get(usize::from(row));
+                assert_eq!(
+                    got,
+                    Some(kept.unwrap_or_default()),
+                    "{row} with {null} null"
+                );
+            }
+        }
     }
 
     #[test]

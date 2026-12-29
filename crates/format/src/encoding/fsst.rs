@@ -2,10 +2,15 @@
 //! each value as the codes of those symbols, a byte without a symbol as the escape 255 and then
 //! itself. Every value can be decoded alone.
 //!
-//! The table is built as in section 4 of Boncz, Neumann and Leis, "FSST: Fast Random Access
-//! String Compression", PVLDB 13(11), 2020: five rounds, each compressing a sample with the table
-//! of the round before and keeping the 255 symbols and pairs of neighbours that would save the
-//! most.
+//! The table is built from the bottom up, as in section 4 of Boncz, Neumann and Leis, "FSST: Fast
+//! Random Access String Compression", PVLDB 13(11), 2020: each round compresses a sample with the
+//! table of the round before and keeps the symbols, and the neighbours joined to one symbol, that
+//! save the most. What a symbol saves is counted in another way than there. The paper takes how
+//! often it was seen times its length, so the shifted copies of a text that comes often all get a
+//! code, although one of them does the work. Here it is the codes that the sample would take more
+//! without it, so a symbol that stands in another's shadow saves nothing and goes. Joining three
+//! neighbours as well as two is from Chehaidar and others, "OptFSST: Optimized FSST String
+//! Compression", 2026.
 
 use crate::block::{
     EncodingId, MAX_BATCH_BYTES, MAX_FSST_SYMBOLS, MAX_SYMBOL_BYTES, corrupt, offset_by,
@@ -16,9 +21,9 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::SLOTS;
 use crate::encoding::plain::{
-    estimate_by_share, missing_row, read_lengths, shared_at, value_at, write_lengths,
+    estimate_by_share, missing_row, read_lengths, shared_at, total_of, value_at, write_lengths,
 };
-use base::{ColumnVector, Error, Result, Value};
+use base::{ColumnVector, Error, Result, Value, VarBytes};
 use kernels::fsst as kernel;
 use std::cmp::Ordering;
 
@@ -30,11 +35,17 @@ const ESCAPE: u8 = 255;
 /// The bytes of values that the table is built from.
 const SAMPLE_BYTES: usize = 16 * 1024;
 /// The rounds of the construction.
-const ROUNDS: usize = 5;
+const ROUNDS: usize = 14;
+/// How many symbols the first round may add. Each round adds fewer, as a new symbol has not yet
+/// shown what it saves beside the others.
+const MOST_NEW: usize = 128;
+const FEWEST_NEW: usize = 8;
 /// The bytes of a piece of a value that is longer than the whole sample.
 const PIECE_BYTES: usize = 1024;
-/// What a round counts: the 256 single bytes, then the longer symbols of the table.
-const COUNTED: usize = 256 + MAX_FSST_SYMBOLS;
+/// The places for the candidates of a round, and how many of them may be taken. A sample of
+/// random bytes has more candidates than that, and none that saves anything.
+const PLACES: usize = 1 << 14;
+const MOST_CANDIDATES: usize = PLACES / 4 * 3;
 
 /// The first `len` bytes of a word, `len` being 1 to 8.
 fn mask(len: usize) -> u64 {
@@ -52,7 +63,8 @@ fn word_of(bytes: &[u8]) -> u64 {
     }
 }
 
-/// A symbol of 1 to 8 bytes, its first byte lowest in the word, zeros above.
+/// A symbol of 1 to 8 bytes, its first byte lowest in the word, zeros above. In front of the first
+/// symbol of a value stands one of no bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Symbol {
     word: u64,
@@ -71,14 +83,19 @@ impl Symbol {
         usize::from(self.len)
     }
 
-    /// This symbol and then `next`, cut after 8 bytes.
-    fn followed_by(self, next: Symbol) -> Symbol {
-        let len = (self.len() + next.len()).min(MAX_SYMBOL_BYTES);
-        let above = next.word.checked_shl(8 * u32::from(self.len)).unwrap_or(0);
-        Symbol {
-            word: (self.word | above) & mask(len),
-            len: len as u8,
+    /// The bytes of this symbol and then those of `next`. `None` when either has none or they are
+    /// over 8 together.
+    fn followed_by(self, next: Symbol) -> Option<Symbol> {
+        let len = self.len + next.len;
+        if self.len == 0 || next.len == 0 || usize::from(len) > MAX_SYMBOL_BYTES {
+            return None;
         }
+        // `next` has a byte, so this one has at most 7.
+        let above = next.word << (8 * u32::from(self.len));
+        Some(Symbol {
+            word: self.word | above,
+            len,
+        })
     }
 
     /// The order of the symbols' bytes.
@@ -155,54 +172,113 @@ impl SymbolTable {
         })
     }
 
-    /// Builds the table for a sample of values. The same sample gives the same table.
-    fn train(sample: &[&[u8]]) -> Result<SymbolTable> {
-        let mut table = SymbolTable::new(Vec::new())?;
-        let mut counts = Counts::new();
-        for _ in 0..ROUNDS {
-            counts.clear();
-            for value in sample {
-                counts.add(&table, value);
-            }
-            table = SymbolTable::new(counts.best(&table))?;
-        }
-        Ok(table)
-    }
-
-    /// This table with a symbol for every byte of the values, so that none needs an escape, which a
-    /// reader expands at two thirds of the speed. The longer symbols that save the least go when
-    /// there is no room for all. Without room for the bytes alone, the table stays as it is.
-    fn with_every_byte<'a>(self, values: impl Iterator<Item = &'a [u8]>) -> Result<SymbolTable> {
-        let mut seen = [false; 256];
-        for &byte in values.flatten() {
+    /// Builds the table for these values from a sample of them. The same values give the same table.
+    ///
+    /// Every byte that occurs gets a symbol, so that no value needs an escape, which some readers
+    /// expand at two thirds of the speed. Only when all 256 occur do single bytes have to save as
+    /// much as other symbols.
+    fn train<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Result<SymbolTable> {
+        let mut seen = [0u64; 256];
+        for &byte in values.clone().flatten() {
             if let Some(seen) = seen.get_mut(usize::from(byte)) {
-                *seen = true;
+                *seen += 1;
             }
         }
-        let missing = seen.iter().zip(&self.single).zip(0..=u8::MAX);
-        let missing = missing.filter(|&((&seen, &code), _)| seen && code == ESCAPE);
-        let missing: Vec<Symbol> = missing.map(|(_, byte)| Symbol::byte(byte)).collect();
-        let singles = self.symbols.iter().filter(|symbol| symbol.len == 1).count();
-        if missing.is_empty() || singles + missing.len() > MAX_FSST_SYMBOLS {
-            return Ok(self);
+        let total: u64 = seen.iter().sum();
+        let mut singles: Vec<(u64, u8)> = seen.into_iter().zip(0..=u8::MAX).collect();
+        singles.retain(|&(seen, _)| seen > 0);
+        let mut fixed = singles.len();
+        if fixed > MAX_FSST_SYMBOLS {
+            singles.sort_unstable_by(|a, b| b.cmp(a));
+            singles.truncate(MAX_FSST_SYMBOLS);
+            fixed = 0;
         }
-        // The symbols stand in the order of what they save.
-        let mut room = MAX_FSST_SYMBOLS - singles - missing.len();
-        let mut symbols = self.symbols;
-        symbols.retain(|symbol| {
-            let stays = symbol.len == 1 || room > 0;
-            if symbol.len > 1 {
-                room = room.saturating_sub(1);
+        let singles = singles.into_iter().map(|(_, byte)| Symbol::byte(byte));
+        let mut table = SymbolTable::new(singles.collect())?;
+        if total == 0 {
+            return Ok(table);
+        }
+
+        let sample = pick_sample(values);
+        let sampled: u64 = sample.iter().map(|value| value.len() as u64).sum();
+        let mut candidates = Candidates::new();
+        let room = MAX_FSST_SYMBOLS - fixed;
+        for round in 0..ROUNDS {
+            // The first rounds have many codes for each byte and only few good symbols to find, so
+            // a part of the sample does for them.
+            let every = match round {
+                0..6 => 4,
+                6..11 => 2,
+                _ => 1,
+            };
+            let mut uses = [0; 256];
+            for value in sample.iter().skip(round % every).step_by(every) {
+                candidates.add_value(&table, value, &mut uses);
             }
-            stays
+            let new = (MOST_NEW * (ROUNDS - round) / ROUNDS).max(FEWEST_NEW);
+            let mut kept = table.savings(fixed, &uses);
+            candidates.take_best(&table, new, &mut kept);
+            kept.sort_unstable_by(by_savings);
+            kept.truncate(room);
+            table = table.with_symbols(fixed, kept.iter().map(|&(symbol, _)| symbol))?;
+        }
+
+        // A symbol has to save more than its place in the table takes.
+        let mut uses = [0; 256];
+        for value in &sample {
+            table.parse(value, |code, _| {
+                if let Some(uses) = uses.get_mut(usize::from(code)) {
+                    *uses += 1;
+                }
+            });
+        }
+        let mut kept = table.savings(fixed, &uses);
+        kept.retain(|&(symbol, saves)| {
+            u64::from(saves) * total > (1 + u64::from(symbol.len)) * sampled
         });
-        symbols.extend(missing);
-        SymbolTable::new(symbols)
+        kept.sort_unstable_by(by_savings);
+        table.with_symbols(fixed, kept.iter().map(|&(symbol, _)| symbol))
     }
 
-    /// The code and length of the longest symbol that `rest` starts with.
+    /// The first `fixed` symbols of this table and then these.
+    fn with_symbols(
+        &self,
+        fixed: usize,
+        others: impl Iterator<Item = Symbol>,
+    ) -> Result<SymbolTable> {
+        let fixed = self.symbols.iter().take(fixed).copied();
+        SymbolTable::new(fixed.chain(others).collect())
+    }
+
+    /// The symbols behind the first `fixed`, each with the codes that a text would take more
+    /// without it, `uses` being how often each code is used in that text.
+    fn savings(&self, fixed: usize, uses: &[u32; 256]) -> Vec<(Symbol, u32)> {
+        let symbols = self.symbols.iter().zip(uses).zip(0..=u8::MAX).skip(fixed);
+        let savings = symbols.map(|((&symbol, &uses), code)| {
+            let bytes = symbol.word.to_le_bytes();
+            let mut rest = bytes.get(..symbol.len()).unwrap_or_default();
+            // A symbol is one code. What it takes without it, less that one.
+            let mut more = 0;
+            while !rest.is_empty() {
+                let (other, len) = self.longest_but(code, rest);
+                more += if other == ESCAPE { 2 } else { 1 };
+                rest = rest.get(len..).unwrap_or_default();
+            }
+            (symbol, uses * (more - 1))
+        });
+        savings.collect()
+    }
+
+    /// The code and length of the longest symbol that `rest` starts with, or the escape and 1.
+    /// `rest` has at least one byte.
     #[inline]
-    fn longest(&self, rest: &[u8]) -> Option<(u8, usize)> {
+    fn longest(&self, rest: &[u8]) -> (u8, usize) {
+        self.longest_but(ESCAPE, rest)
+    }
+
+    /// [`SymbolTable::longest`] as if this code had no symbol.
+    #[inline]
+    fn longest_but(&self, without: u8, rest: &[u8]) -> (u8, usize) {
         let word = word_of(rest);
         if rest.len() >= 2 {
             let prefix = word as u16;
@@ -211,30 +287,41 @@ impl SymbolTable {
                 let candidates = self.long.get(first..).unwrap_or_default();
                 for entry in candidates.iter().take_while(|e| e.prefix() == prefix) {
                     let len = entry.symbol.len();
-                    if len <= rest.len() && word & mask(len) == entry.symbol.word {
-                        return Some((entry.code, len));
+                    if len <= rest.len()
+                        && word & mask(len) == entry.symbol.word
+                        && entry.code != without
+                    {
+                        return (entry.code, len);
                     }
                 }
             }
         }
-        let code = self.single.get(usize::from(word as u8)).copied()?;
-        (code != ESCAPE).then_some((code, 1))
+        let code = self.single.get(usize::from(word as u8)).copied();
+        (code.filter(|&code| code != without).unwrap_or(ESCAPE), 1)
+    }
+
+    /// Calls `each` with the code of every symbol of a value, and with the symbol. A byte without
+    /// one comes as the escape and itself.
+    #[inline]
+    fn parse(&self, value: &[u8], mut each: impl FnMut(u8, Symbol)) {
+        let mut rest = value;
+        while let Some(&first) = rest.first() {
+            let (code, len) = self.longest(rest);
+            let symbol = self.symbols.get(usize::from(code)).copied();
+            each(code, symbol.unwrap_or(Symbol::byte(first)));
+            rest = rest.get(len..).unwrap_or_default();
+        }
     }
 
     /// Appends the codes of one value.
     fn compress(&self, value: &[u8], out: &mut Vec<u8>) {
         let mut rest = value;
         while let Some(&first) = rest.first() {
-            let len = match self.longest(rest) {
-                Some((code, len)) => {
-                    out.push(code);
-                    len
-                }
-                None => {
-                    out.extend_from_slice(&[ESCAPE, first]);
-                    1
-                }
-            };
+            let (code, len) = self.longest(rest);
+            out.push(code);
+            if code == ESCAPE {
+                out.push(first);
+            }
             rest = rest.get(len..).unwrap_or_default();
         }
     }
@@ -250,113 +337,121 @@ impl SymbolTable {
     }
 }
 
-/// What one round of the construction counts. A code below 256 is a single byte, and code
-/// `256 + c` is symbol `c` of the table, when it has two bytes or more.
-struct Counts {
-    single: [u16; COUNTED],
-    /// How often code b follows code a, at `a * COUNTED + b`. The sample holds at most 16 KB, so
-    /// no count passes 16 bits.
-    pairs: Vec<u16>,
-    /// The places of `pairs` that are not zero.
-    seen: Vec<u32>,
+/// The most saved first, and among equals the order of the symbols' bytes.
+fn by_savings(a: &(Symbol, u32), b: &(Symbol, u32)) -> Ordering {
+    b.1.cmp(&a.1).then(a.0.cmp_bytes(b.0))
 }
 
-impl Counts {
-    fn new() -> Counts {
-        Counts {
-            single: [0; COUNTED],
-            pairs: vec![0; COUNTED * COUNTED],
-            seen: Vec::new(),
+/// A symbol that a round could add, and the codes it would save. One of no bytes is a free place.
+#[derive(Clone, Copy, Debug, Default)]
+struct Candidate {
+    word: u64,
+    saves: u32,
+    len: u8,
+}
+
+impl Candidate {
+    fn symbol(self) -> Symbol {
+        Symbol {
+            word: self.word,
+            len: self.len,
+        }
+    }
+}
+
+/// The candidates of a round, in a table that is searched from the place that the symbol's bytes
+/// give.
+struct Candidates {
+    places: Vec<Candidate>,
+    /// The places that are taken.
+    taken: Vec<u16>,
+}
+
+impl Candidates {
+    fn new() -> Candidates {
+        Candidates {
+            places: vec![Default::default(); PLACES],
+            taken: Vec::with_capacity(MOST_CANDIDATES),
         }
     }
 
-    fn clear(&mut self) {
-        self.single = [0; COUNTED];
-        for &at in &self.seen {
-            if let Some(count) = self.pairs.get_mut(at as usize) {
-                *count = 0;
+    /// The place that holds this symbol, or the free one where it would go.
+    #[inline]
+    fn place_of(&self, symbol: Symbol) -> usize {
+        // Multiplicative hashing: the highest bits of the product with 2^64 over the golden ratio.
+        let mixed = (symbol.word ^ u64::from(symbol.len) << 60).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut at = (mixed >> (64 - PLACES.trailing_zeros())) as usize;
+        // A quarter of the places at least is free, so this ends.
+        while let Some(held) = self.places.get(at) {
+            if held.len == 0 || held.symbol() == symbol {
+                break;
             }
+            at = (at + 1) % PLACES;
         }
-        self.seen.clear();
+        at
     }
 
-    fn count(&mut self, before: Option<usize>, code: usize) {
-        if let Some(count) = self.single.get_mut(code) {
-            *count = count.saturating_add(1);
-        }
-        let Some(before) = before else {
-            return;
-        };
-        let at = before * COUNTED + code;
-        if let Some(count) = self.pairs.get_mut(at) {
-            if *count == 0 {
-                self.seen.push(at as u32);
+    /// Adds what a symbol would save.
+    #[inline]
+    fn add(&mut self, symbol: Symbol, saves: u32) {
+        let at = self.place_of(symbol);
+        if let Some(held) = self.places.get_mut(at) {
+            if held.len == 0 {
+                if self.taken.len() == MOST_CANDIDATES {
+                    return;
+                }
+                (held.word, held.len) = (symbol.word, symbol.len);
+                self.taken.push(at as u16);
             }
-            *count = count.saturating_add(1);
-        }
-    }
-
-    /// Compresses one value with `table` and counts what it used. Pairs never span two values.
-    fn add(&mut self, table: &SymbolTable, value: &[u8]) {
-        let mut before = None;
-        let mut rest = value;
-        while let Some(&first) = rest.first() {
-            let (code, len) = match table.longest(rest) {
-                Some((code, len)) if len > 1 => (256 + usize::from(code), len),
-                _ => (usize::from(first), 1),
-            };
-            self.count(before, code);
-            // Its first byte stays a candidate, although a longer symbol took it.
-            if len > 1 {
-                self.count(before, usize::from(first));
-            }
-            before = Some(code);
-            rest = rest.get(len..).unwrap_or_default();
+            held.saves += saves;
         }
     }
 
-    /// The 255 symbols that would save the most: how often each was seen times its length, and
-    /// among equals the order of their bytes.
-    fn best(&self, table: &SymbolTable) -> Vec<Symbol> {
-        let symbol_of = |code: usize| match code.checked_sub(256) {
-            None => Some(Symbol::byte(code as u8)),
-            Some(at) => table.symbols.get(at).copied(),
-        };
-        let mut candidates = Vec::new();
-        for (code, &count) in self.single.iter().enumerate() {
-            if let Some(symbol) = symbol_of(code).filter(|_| count > 0) {
-                candidates.push((symbol, u32::from(count)));
+    /// Compresses one value with `table`, and counts how often it uses each code and what its
+    /// neighbours would save as one symbol: a code for two of them, and two codes for three.
+    /// Neighbours never span two values.
+    fn add_value(&mut self, table: &SymbolTable, value: &[u8], uses: &mut [u32; 256]) {
+        let (mut first, mut second) = (Symbol::default(), Symbol::default());
+        table.parse(value, |code, third| {
+            if let Some(uses) = uses.get_mut(usize::from(code)) {
+                *uses += 1;
             }
-        }
-        for &at in &self.seen {
-            let at = at as usize;
-            let count = self.pairs.get(at).copied().unwrap_or(0);
-            let first = symbol_of(at / COUNTED);
-            let second = symbol_of(at % COUNTED);
-            if let (Some(first), Some(second)) = (first, second)
-                && first.len() < MAX_SYMBOL_BYTES
-            {
-                candidates.push((first.followed_by(second), u32::from(count)));
+            if code == ESCAPE {
+                self.add(third, 1);
             }
-        }
-        // The same bytes may come from several places; their counts add up.
-        candidates.sort_unstable_by(|a, b| a.0.cmp_bytes(b.0));
-        candidates.dedup_by(|later, kept| {
-            let same = later.0 == kept.0;
-            if same {
-                kept.1 = kept.1.saturating_add(later.1);
+            if let Some(pair) = second.followed_by(third) {
+                self.add(pair, 1);
+                if let Some(three) = first.followed_by(pair) {
+                    self.add(three, 2);
+                }
             }
-            same
+            (first, second) = (second, third);
         });
-        let gain = |&(symbol, count): &(Symbol, u32)| u64::from(count) * u64::from(symbol.len);
-        let order =
-            |a: &(Symbol, u32), b: &(Symbol, u32)| gain(b).cmp(&gain(a)).then(a.0.cmp_bytes(b.0));
-        if candidates.len() > MAX_FSST_SYMBOLS {
-            candidates.select_nth_unstable_by(MAX_FSST_SYMBOLS, order);
-            candidates.truncate(MAX_FSST_SYMBOLS);
+    }
+
+    /// Appends the `most` candidates that save the most and are not in `table`, in any order, and
+    /// forgets them all. What was seen only once is not worth a code.
+    fn take_best(&mut self, table: &SymbolTable, most: usize, to: &mut Vec<(Symbol, u32)>) {
+        for &symbol in &table.symbols {
+            let at = self.place_of(symbol);
+            if let Some(held) = self.places.get_mut(at) {
+                held.saves = 0;
+            }
         }
-        candidates.sort_unstable_by(order);
-        candidates.into_iter().map(|(symbol, _)| symbol).collect()
+        let mut best = Vec::with_capacity(self.taken.len());
+        for at in self.taken.drain(..) {
+            if let Some(place) = self.places.get_mut(usize::from(at)) {
+                let held = std::mem::take(place);
+                if held.saves > 1 {
+                    best.push((held.symbol(), held.saves));
+                }
+            }
+        }
+        if best.len() > most {
+            best.select_nth_unstable_by(most, by_savings);
+            best.truncate(most);
+        }
+        to.append(&mut best);
     }
 }
 
@@ -402,7 +497,24 @@ fn pick_sample<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Vec<&'a [u
     sample
 }
 
-/// A symbol table as a reader uses it. It is on the stack, so reading it takes no memory.
+/// Reads the table at the start of `bytes` into an empty one, for the values of a whole batch or for
+/// a long one, and gives the bytes it takes. Errors are those of [`Symbols::parse`].
+fn read_for_many(bytes: &[u8], table: &mut kernel::Symbols) -> Result<usize> {
+    let read = bytes.split_first().and_then(|(&count, rest)| {
+        let (lengths, symbols) = rest.split_at_checked(usize::from(count))?;
+        Some(1 + lengths.len() + table.read(lengths, symbols)?)
+    });
+    match read {
+        Some(used) => Ok(used),
+        None => Err(match Symbols::parse(bytes) {
+            Err(error) => error,
+            Ok(_) => corrupt("a symbol table that cannot be read", 0),
+        }),
+    }
+}
+
+/// A symbol table as a reader uses it for one short value. It is on the stack, so reading it takes
+/// no memory.
 pub(super) struct Symbols {
     words: [u64; 256],
     /// 0 for a code without a symbol.
@@ -437,12 +549,6 @@ impl Symbols {
             at += usize::from(len);
         }
         Ok((table, 1 + at))
-    }
-
-    /// The table for the values of a whole batch, or for a long one. A single short value is
-    /// expanded with this one, as making the other has a cost of its own.
-    fn for_many(&self) -> Result<kernel::Symbols> {
-        kernel::Symbols::new(&self.words, &self.lens)
     }
 
     fn len_of(&self, code: u8) -> usize {
@@ -529,9 +635,13 @@ pub(super) fn table_of(view: &ColumnView<'_>) -> Result<Symbols> {
     let at = shared_at(view);
     let (table, used) = Symbols::parse(shared).map_err(|error| offset_by(error, at))?;
     if used != shared.len() {
-        return Err(corrupt("a symbol table of another length", at as u64));
+        return Err(other_length(view));
     }
     Ok(table)
+}
+
+fn other_length(view: &ColumnView<'_>) -> Error {
+    corrupt("a symbol table of another length", shared_at(view) as u64)
 }
 
 /// The codes of one batch, which must be exactly what its lengths say, and where they start in
@@ -581,7 +691,7 @@ impl Encoding for Fsst {
         let mut builder = ColumnBuilder::new(out, EncodingId::FSST, &column)?;
         let values = as_bytes(&column.data)?;
         let all = (0..values.len()).map(|row| values.get(row).unwrap_or_default());
-        let table = SymbolTable::train(&pick_sample(all.clone()))?.with_every_byte(all)?;
+        let table = SymbolTable::train(all)?;
         let mut shared = Vec::new();
         table.write(&mut shared);
         builder.set_shared(&shared)?;
@@ -604,32 +714,7 @@ impl Encoding for Fsst {
     }
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
-        decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::FSST)?;
-            view.check_output(&out.data)?;
-            let table = table_of(&view)?;
-            let mut lengths = [0; SLOTS];
-            let (codes, at) = codes_of(&view, batch, &mut lengths)?;
-            let rows = view.batch_rows(batch).len();
-            let lengths = lengths.get(..rows).unwrap_or_default();
-
-            // So many codes may stand for more than a batch may hold, so their size is taken
-            // first. A block of our writer never has them.
-            if codes.len() > MAX_BATCH_BYTES / MAX_SYMBOL_BYTES {
-                table.check(codes, lengths, at)?;
-            }
-            // One pass over sound codes. It takes at most 8 bytes for each, which is what
-            // `value_bytes` of the reader counts.
-            let symbols = table.for_many()?;
-            let values = as_bytes_mut(&mut out.data)?;
-            let (bytes, ends) = (&mut values.bytes, &mut values.offsets);
-            if kernel::expand(&symbols, codes, lengths, MAX_BATCH_BYTES, bytes, ends)? {
-                return view.finish_batch(batch, out);
-            }
-            // For the place of the damage.
-            table.check(codes, lengths, at)?;
-            Err(corrupt("codes that do not expand", at as u64))
-        })
+        decode_around(data, batch, &[], out, |_, _| Ok(()))
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
@@ -652,6 +737,71 @@ impl Encoding for Fsst {
     }
 }
 
+/// Fills `out` with one batch, as [`Encoding::decode_batch`] does, but for the rows of `others`,
+/// which rise and count from the start of the batch. For each of them `put` appends the value to the
+/// bytes and to the offsets. In the batch such a row has to be an empty value that is not null.
+///
+/// So the values around long ones go where they belong at once. A batch that is decoded first and
+/// then opened for them is copied twice.
+pub(crate) fn decode_around(
+    data: &[u8],
+    batch: usize,
+    others: &[usize],
+    out: &mut ColumnVector,
+    mut put: impl FnMut(usize, &mut VarBytes) -> Result<()>,
+) -> Result<()> {
+    decode_or_clear(out, |out| {
+        let view = ColumnView::parse_as(data, EncodingId::FSST)?;
+        view.check_output(&out.data)?;
+        let mut symbols = kernel::Symbols::empty();
+        let used = read_for_many(view.shared(), &mut symbols)
+            .map_err(|error| offset_by(error, shared_at(&view)))?;
+        if used != view.shared().len() {
+            return Err(other_length(&view));
+        }
+        let mut lengths = [0; SLOTS];
+        let (codes, at) = codes_of(&view, batch, &mut lengths)?;
+        let rows = view.batch_rows(batch);
+        let lengths = lengths.get(..rows.len()).unwrap_or_default();
+
+        // So many codes may stand for more than a batch may hold, so their size is taken first. A
+        // block of our writer never has them.
+        if codes.len() > MAX_BATCH_BYTES / MAX_SYMBOL_BYTES {
+            table_of(&view)?.check(codes, lengths, at)?;
+        }
+        let values = as_bytes_mut(&mut out.data)?;
+        let (mut done, mut rest, mut room) = (0, codes, MAX_BATCH_BYTES);
+        for &other in others.iter().chain([&rows.len()]) {
+            let part = lengths.get(done..other).ok_or_else(missing_row)?;
+            // `codes_of` has checked that all of them add up to the codes.
+            let count = total_of(part) as usize;
+            let (codes_here, behind) = rest.split_at_checked(count).ok_or_else(missing_row)?;
+            // One pass over sound codes. It takes at most 8 bytes for each, which is what
+            // `value_bytes` of the reader counts.
+            let before = values.bytes.len();
+            let (bytes, ends) = (&mut values.bytes, &mut values.offsets);
+            if !kernel::expand(&symbols, codes_here, part, room, bytes, ends)? {
+                // For the place of the damage.
+                table_of(&view)?.check(codes, lengths, at)?;
+                return Err(corrupt("codes that do not expand", at as u64));
+            }
+            room -= values.bytes.len() - before;
+            (done, rest) = (other, behind);
+            if other < rows.len() {
+                if lengths.get(other) != Some(&0) || view.is_null(rows.start + other) {
+                    return Err(corrupt(
+                        "a long value where no empty value stands",
+                        view.batch_offset(batch) as u64,
+                    ));
+                }
+                put(other, values)?;
+                done += 1;
+            }
+        }
+        view.finish_batch(batch, out)
+    })
+}
+
 /// Writes a symbol table made for `value` and then the codes of `value`, as a long value chunk
 /// stores them (`docs/format.md` 8.2). A value of over 8 MiB is `InvalidArgument`.
 pub fn compress_one(value: &[u8], out: &mut Vec<u8>) -> Result<()> {
@@ -661,8 +811,7 @@ pub fn compress_one(value: &[u8], out: &mut Vec<u8>) -> Result<()> {
             value.len()
         )));
     }
-    let all = std::iter::once(value);
-    let table = SymbolTable::train(&pick_sample(all.clone()))?.with_every_byte(all)?;
+    let table = SymbolTable::train(std::iter::once(value))?;
     table.write(out);
     table.compress(value, out);
     Ok(())
@@ -674,11 +823,14 @@ pub fn expand_one(bytes: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Result<()>
     if raw_len > MAX_BATCH_BYTES {
         return Err(corrupt("a value of more than 8 MiB", 0));
     }
-    let (table, used) = Symbols::parse(bytes)?;
+    let mut symbols = kernel::Symbols::empty();
+    let used = read_for_many(bytes, &mut symbols)?;
     let codes = bytes.get(used..).unwrap_or_default();
     let (start, mut end) = (out.len(), Vec::new());
     let codes_len = u32::try_from(codes.len()).map_err(|_| too_long(used))?;
-    let symbols = table.for_many()?;
+    // Many long values may go into one vector. The kernel makes room for no more than this one, so
+    // each of them would move all in front of it.
+    out.reserve(raw_len.min(MAX_SYMBOL_BYTES * codes.len()) + 8 * 1024);
     if kernel::expand(&symbols, codes, &[codes_len], raw_len, out, &mut end)?
         && out.len() - start == raw_len
     {
@@ -686,7 +838,7 @@ pub fn expand_one(bytes: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Result<()>
     }
     out.truncate(start);
     // For the place of a code that cannot be.
-    table.decoded_len(codes, used)?;
+    Symbols::parse(bytes)?.0.decoded_len(codes, used)?;
     Err(corrupt("codes that decode to another length", used as u64))
 }
 
@@ -888,5 +1040,88 @@ mod tests {
         let mut back = Vec::new();
         expand_one(&out, value.len(), &mut back).unwrap();
         assert!(back == value);
+    }
+
+    /// How often each symbol of a table is used for a text.
+    fn uses(table: &SymbolTable, text: &[u8]) -> Vec<usize> {
+        let mut uses = vec![0; table.symbols.len()];
+        table.parse(text, |code, _| uses[usize::from(code)] += 1);
+        uses
+    }
+
+    /// Of a text that repeats, every shifted copy of eight bytes comes as often as the others. Only
+    /// those that the codes use may take a place.
+    #[test]
+    fn a_symbol_in_the_shadow_of_another_gets_no_code() {
+        let mut text = Vec::new();
+        for number in 0..400u32 {
+            let line = format!(
+                r#"{{"tool_call_id":"{:08x}","finished_at":{},"status":"success"}},"#,
+                number.wrapping_mul(2_654_435_761),
+                number * 7_919
+            );
+            text.extend_from_slice(line.as_bytes());
+        }
+        let table = SymbolTable::train(std::iter::once(&text[..])).unwrap();
+        let uses = uses(&table, &text);
+        // One or two may be there for where a piece of the sample begins.
+        let long = table.symbols.iter().zip(&uses).filter(|(s, _)| s.len > 1);
+        let idle = long.filter(|&(_, &uses)| uses == 0).count();
+        assert!(idle <= 4, "{idle} symbols have no use");
+        let codes: usize = uses.iter().sum();
+        assert!(
+            codes * 4 < text.len(),
+            "{codes} codes for {} bytes",
+            text.len()
+        );
+    }
+
+    /// 256 different bytes and 255 codes: the escape is for one that is rare.
+    #[test]
+    fn the_byte_without_a_symbol_is_not_a_frequent_one() {
+        let mut text: Vec<u8> = (0..=255).collect();
+        text.extend((0..20_000u32).map(|at| (at * at % 251) as u8));
+        let table = SymbolTable::train(std::iter::once(&text[..])).unwrap();
+        assert!(table.symbols.len() <= MAX_FSST_SYMBOLS);
+        let mut codes = Vec::new();
+        table.compress(&text, &mut codes);
+        let escapes = codes.iter().filter(|&&code| code == ESCAPE).count();
+        assert!(escapes < 200, "{escapes} escapes");
+    }
+
+    #[test]
+    fn other_values_are_put_where_empty_ones_stand() {
+        let texts = ["", "one", "", "", "two two", ""];
+        let mut column = ColumnVector::new(base::ColumnType::Bytes);
+        for text in texts {
+            column
+                .push(&Value::Bytes(text.as_bytes().to_vec().into()))
+                .unwrap();
+        }
+        let mut data = Vec::new();
+        Fsst.encode(&column, &mut data).unwrap();
+        let around = |others: &[usize]| {
+            let mut out = ColumnVector::new(base::ColumnType::Bytes);
+            let result = decode_around(&data, 0, others, &mut out, |row, values| {
+                values.push(format!("<{row}>").as_bytes())
+            });
+            result.map(|()| {
+                let values = as_bytes(&out.data).unwrap();
+                let texts = (0..values.len()).map(|row| values.get(row).unwrap().to_vec());
+                texts.map(|text| String::from_utf8(text).unwrap()).collect()
+            })
+        };
+        let some = |texts: &[&str]| -> Result<Vec<String>> {
+            Ok(texts.iter().map(|&text| text.to_owned()).collect())
+        };
+        assert_eq!(around(&[]), some(&texts));
+        assert_eq!(
+            around(&[0, 2, 3, 5]),
+            some(&["<0>", "one", "<2>", "<3>", "two two", "<5>"])
+        );
+        assert_eq!(around(&[3]), some(&["", "one", "", "<3>", "two two", ""]));
+        // A value that is there is no place for another.
+        assert!(matches!(around(&[1]), Err(Error::Corrupt { .. })));
+        assert!(matches!(around(&[0, 4]), Err(Error::Corrupt { .. })));
     }
 }

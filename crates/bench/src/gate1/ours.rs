@@ -6,7 +6,7 @@ use base::{Batch, ColumnData, ColumnType, ColumnVector, Error, MAIN, Result, Seq
 use datagen::fingerprint::Fingerprint;
 use datagen::{Dataset, Scale, WriteClock, raw_bytes};
 use format::block::{BRANCH_COLUMN, OPERATION_COLUMN, SEQ_COLUMN};
-use format::longvalue::decode_long;
+use format::longvalue::{append_long, decode_long};
 use format::{BlockReader, BlockSpec, BlockWriter, EncodedBlock};
 use format::{LongRef, LongValues, RowBatch, RowMeta, RowOp};
 use std::sync::Arc;
@@ -53,18 +53,28 @@ struct Block {
     internal_bytes: u64,
 }
 
-impl LongValues for Block {
-    fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()> {
+impl Block {
+    /// The chunk blocks of a long value.
+    fn chunks(&self, at: &LongRef) -> Result<&[u8]> {
         let stored = usize::try_from(at.offset)
             .ok()
             .and_then(|offset| self.data_bytes.checked_add(offset))
             .and_then(|start| self.bytes.get(start..)?.get(..at.stored_len as usize));
-        let stored = stored.ok_or_else(|| Error::Corrupt {
+        stored.ok_or_else(|| Error::Corrupt {
             what: "a long value past the end of its blocks",
             file: String::new(),
             offset: at.offset,
-        })?;
-        decode_long(stored, None, at, out)
+        })
+    }
+}
+
+impl LongValues for Block {
+    fn read(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()> {
+        decode_long(self.chunks(at)?, None, at, out)
+    }
+
+    fn append(&self, at: &LongRef, out: &mut Vec<u8>) -> Result<()> {
+        append_long(self.chunks(at)?, None, at, out)
     }
 }
 

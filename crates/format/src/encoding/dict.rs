@@ -18,6 +18,7 @@ use crate::encoding::plain::{missing_row, shared_at};
 use crate::encoding::squeeze::{Squeezed, write_squeezed};
 use crate::encoding::{Encoding, by_id, fsst, plain, takes};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value, VarBytes};
+use kernels::texts;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -518,7 +519,7 @@ struct Short {
     len: u8,
 }
 
-const SHORT_BYTES: usize = 16;
+const SHORT_BYTES: usize = texts::TEXT_BYTES;
 /// Over so many entries none is kept: these take 17 KB.
 const SHORT_ENTRIES: usize = 1024;
 
@@ -534,30 +535,27 @@ fn expand_short(
     if view.nulls() > 0 {
         return Ok(false);
     }
-    let mut asked = vec![false; stored.len()];
-    let mut ask = |code: usize| {
-        if let Some(asked) = asked.get_mut(code) {
-            *asked = true;
-        }
-    };
-    if let Some(patches) = mostly_0 {
-        let of_rows = patches.iter().filter(|&(row, _)| row < codes.len());
-        let others = of_rows.map(|(_, code)| ask(code as usize)).count();
-        if others < codes.len() {
-            ask(0);
-        }
-    } else {
-        codes.iter().for_each(|&code| ask(code.into()));
-    }
     // Texts and lengths stand apart: where a row starts depends on every length in front of it, so
     // a length must be quick to load.
     let mut texts = vec![[0; SHORT_BYTES]; stored.len()];
-    let mut lens = vec![0u32; stored.len()];
+    let mut lens = vec![0; stored.len()];
+    // With few entries all of them are expanded, which is less work than to ask which ones the
+    // codes name. An entry that does not fit, or that is damaged, may be one that no code names, and
+    // so it is left to `expand_bytes`, which finds it again when it is not.
+    let mut asked = vec![stored.len() <= codes.len() / 4; stored.len()];
+    if !asked.first().is_some_and(|&all| all) {
+        for &code in codes {
+            if let Some(asked) = asked.get_mut(usize::from(code)) {
+                *asked = true;
+            }
+        }
+    }
     let (mut shortest, mut longest) = (SHORT_BYTES, 0);
     let places = texts.iter_mut().zip(&mut lens).zip(&asked);
     for (entry, ((text, place), _)) in stored.iter().zip(places).filter(|(_, place)| *place.1) {
-        let len = match table {
-            Some(table) => table.decoded_len(entry, at)?,
+        let len = match table.map(|table| table.decoded_len(entry, at)) {
+            Some(Ok(len)) => len,
+            Some(Err(_)) => return Ok(false),
             None => entry.len(),
         };
         let Some(to) = text.get_mut(..len) else {
@@ -569,7 +567,7 @@ fn expand_short(
             }
             None => to.copy_from_slice(entry),
         }
-        *place = len as u32;
+        *place = len as u8;
         (shortest, longest) = (shortest.min(len), longest.max(len));
     }
 
@@ -593,24 +591,7 @@ fn expand_short(
         offsets.extend(1..=codes.len() as u32);
         return Ok(true);
     }
-    let mut end = 0;
-    offsets.extend(codes.iter().map(|&code| {
-        end += lens.get(usize::from(code)).copied().unwrap_or(0);
-        end
-    }));
-    bytes.resize(end as usize, 0);
-    for (&code, &start) in codes.iter().zip(offsets.iter()) {
-        let text = texts.get(usize::from(code)).ok_or_else(missing_row)?;
-        let room = bytes.get_mut(start as usize..).unwrap_or_default();
-        if let Some(to) = room.first_chunk_mut() {
-            // What it writes past the entry is written again by the next one.
-            *to = *text;
-        } else {
-            for (to, &byte) in room.iter_mut().zip(text) {
-                *to = byte;
-            }
-        }
-    }
+    texts::gather(&texts, &lens, codes, bytes, offsets)?;
     Ok(true)
 }
 
@@ -826,6 +807,20 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
     })
 }
 
+/// The smallest and the largest of the entries, when they are decimals and fewer than the rows of a
+/// batch.
+fn decimal_bounds(data: &[u8]) -> Option<(i128, i128)> {
+    let view = ColumnView::parse_as(data, EncodingId::DICTIONARY).ok()?;
+    let (entries, _) = entries_of(&view).ok()?;
+    if view.class() != StorageClass::I128 || entries.batches() != 1 {
+        return None;
+    }
+    let raw = fixed_batch(&entries, 0, size_of::<i128>()).ok()?;
+    let entries = raw.as_chunks().0.iter().copied().map(i128::from_le_bytes);
+    // An entry that no row names may be outside, and then every row is looked at.
+    Some((entries.clone().min()?, entries.max()?))
+}
+
 impl Encoding for Dictionary {
     fn id(&self) -> EncodingId {
         EncodingId::DICTIONARY
@@ -866,6 +861,10 @@ impl Encoding for Dictionary {
                 .decode_one(shared, code as u32)
                 .map_err(|error| offset_by(error, at)),
         }
+    }
+
+    fn decimal_bounds(&self, data: &[u8], _batch: usize) -> Option<(i128, i128)> {
+        decimal_bounds(data)
     }
 }
 
