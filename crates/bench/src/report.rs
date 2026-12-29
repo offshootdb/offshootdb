@@ -12,6 +12,18 @@ use base::{Error, Result};
 /// (contracts B1).
 pub const OURS: &str = "ours";
 
+/// The metric that holds what a rival takes on disk in gate 1. Ours has other names there, so it
+/// is compared with [`OUR_BYTES`].
+const RIVAL_BYTES: &str = "rival_bytes";
+/// The sizes of a whole table of ours in gate 1: cold as its rule against Parquet takes it, cold
+/// as its rule against RocksDB takes it, and hot. `cold_bytes` leaves out the index that every
+/// rival holds, and is never larger than the first.
+const OUR_BYTES: [&str; 3] = [
+    "cold_bytes_with_index",
+    "cold_bytes_with_index_and_filter",
+    "hot_bytes",
+];
+
 /// The key of [`RunRecord::settings`] that holds the offered rate of a load which the system did
 /// not keep up with.
 pub fn saturated_key(metric: &str, system: &str) -> String {
@@ -289,26 +301,38 @@ fn losses(out: &mut String, record: &RunRecord, ours: &str) -> Result<()> {
     }
     let (mut lost, mut unknown) = (Vec::new(), Vec::new());
     for name in names(record) {
-        let (own, rivals): (Vec<&Metric>, Vec<&Metric>) = record
-            .metrics
-            .iter()
-            .filter(|m| m.name == name)
-            .partition(|m| m.system == ours);
-        if own.is_empty() {
-            let rivals: Vec<String> = rivals.iter().map(|r| plain(&r.system)).collect();
-            unknown.push(format!(
-                "{}: not measured for ours, so it cannot be compared with {}.",
-                plain(name),
-                rivals.join(", ")
-            ));
+        let named = |name: &str, own: bool| -> Vec<&Metric> {
+            let metrics = record.metrics.iter();
+            metrics
+                .filter(|m| m.name == name && (m.system == ours) == own)
+                .collect()
+        };
+        let rivals = named(name, false);
+        if rivals.is_empty() {
             continue;
         }
-        for mine in &own {
-            for rival in &rivals {
-                match against(record, mine, rival)? {
-                    Against::Lost(why) => lost.push(why),
-                    Against::Unknown(why) => unknown.push(why),
-                    Against::NotLost => {}
+        let same = [name];
+        let own_names: &[&str] = match name {
+            RIVAL_BYTES => &OUR_BYTES,
+            _ => &same,
+        };
+        for own_name in own_names {
+            let own = named(own_name, true);
+            if own.is_empty() {
+                let rivals: Vec<String> = rivals.iter().map(|r| plain(&r.system)).collect();
+                unknown.push(format!(
+                    "{}: not measured for ours, so it cannot be compared with {}.",
+                    plain(own_name),
+                    rivals.join(", ")
+                ));
+            }
+            for mine in &own {
+                for rival in &rivals {
+                    match against(record, mine, rival)? {
+                        Against::Lost(why) => lost.push(why),
+                        Against::Unknown(why) => unknown.push(why),
+                        Against::NotLost => {}
+                    }
                 }
             }
         }
@@ -636,6 +660,64 @@ mod tests {
         .collect();
         assert!(order.is_sorted(), "{order:?}\n{text}");
         assert!(text.starts_with("# Benchmark report\n"), "{text}");
+    }
+
+    /// The lines of "Where we lose" that name something.
+    fn listed(text: &str) -> Vec<&str> {
+        let lose = section(text, "Where we lose");
+        lose.lines().filter(|l| l.starts_with("- ")).collect()
+    }
+
+    #[test]
+    fn the_sizes_of_gate_1_are_compared_though_their_names_differ() {
+        let text = report(&record(vec![
+            metric("cold_bytes", OURS, "bytes", 90.0),
+            metric("cold_bytes_with_index", OURS, "bytes", 100.0),
+            metric("cold_bytes_with_index_and_filter", OURS, "bytes", 110.0),
+            metric("hot_bytes", OURS, "bytes", 200.0),
+            // Smaller than ours in all, with the filter alone, equal to it, and in none.
+            metric("rival_bytes", "parquet", "bytes", 95.0),
+            metric("rival_bytes", "duckdb", "bytes", 105.0),
+            metric("rival_bytes", "rocksdb", "bytes", 110.0),
+            metric("rival_bytes", "sqlite", "bytes", 300.0),
+        ]));
+        let line = |size: &str, rival: &str, theirs: u32, ours: u32| {
+            format!(
+                "- {size}: {rival} is better: median of the runs {theirs} against our {ours} \
+                 (bytes)."
+            )
+        };
+        assert_eq!(
+            listed(&text),
+            [
+                line("cold_bytes_with_index", "parquet", 95, 100),
+                line("cold_bytes_with_index_and_filter", "parquet", 95, 110),
+                line("cold_bytes_with_index_and_filter", "duckdb", 105, 110),
+                line("hot_bytes", "parquet", 95, 200),
+                line("hot_bytes", "duckdb", 105, 200),
+                line("hot_bytes", "rocksdb", 110, 200),
+            ],
+            "{text}"
+        );
+        assert!(!text.contains("Could not be compared"), "{text}");
+    }
+
+    #[test]
+    fn a_size_that_gate_1_did_not_take_of_ours_is_said() {
+        let text = report(&record(vec![
+            metric("cold_bytes_with_index", OURS, "bytes", 100.0),
+            metric("hot_bytes", OURS, "bytes", 200.0),
+            metric("rival_bytes", "parquet", "bytes", 300.0),
+            metric("rival_bytes", "rocksdb", "bytes", 400.0),
+        ]));
+        assert_eq!(
+            listed(&text),
+            [
+                "- cold_bytes_with_index_and_filter: not measured for ours, so it cannot be \
+                 compared with parquet, rocksdb."
+            ],
+            "{text}"
+        );
     }
 
     #[test]
