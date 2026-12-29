@@ -284,10 +284,12 @@ fn measure_system(
     let took = took.max(Duration::from_nanos(1));
     part.load_rows = Some(input.rows as f64 / took.as_secs_f64());
     part.version = step(&mut part, system, "its version", rival.version())?;
+    let settled = step(&mut part, system, "settling", rival.settle())?.is_some();
+    // Some of them say what the files are, and only settling makes the files that are measured.
     if let Some(settings) = step(&mut part, system, "its settings", rival.settings())? {
         part.settings.extend(settings);
     }
-    if step(&mut part, system, "settling", rival.settle())?.is_some() {
+    if settled {
         part.size = step(&mut part, system, "its size", rival.size_on_disk())?;
     } else {
         // A size before the background work is done is not the size.

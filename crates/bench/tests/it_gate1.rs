@@ -12,6 +12,7 @@ use bench::gate1::ours::{OurTable, Sizes};
 use bench::gate1::verdict::{KIND, REAL, TARGET_FEATURES};
 use bench::gate1::{DatasetRun, Entry, Gathered, Plan, decode, run_with, size, verdict};
 use bench::record::{DatasetInfo, Drive, Fio, Machine, Metric, REHEARSAL, RunRecord};
+use bench::report::markdown;
 use bench::rivals::{Rival, RivalOpts, RivalReader};
 use bench::runs::{self, Condition, RunArgs, Verdict};
 use datagen::{Dataset, Kind, RowIter, Scale, WriteClock};
@@ -827,6 +828,29 @@ fn a_rival_that_returns_one_changed_value_stops_the_run() {
         assert!(run_fake(&lab, &[entry(SMALL)], Fault::Nothing, &loads).is_err());
         assert_eq!(loads.into_inner().unwrap(), ["small large 1"]);
     }
+}
+
+#[test]
+fn the_report_lists_a_rival_that_is_smaller_than_ours() {
+    let lab = Lab::new("smaller");
+    let loads = Mutex::new(Vec::new());
+    let records = run_fake(&lab, &[entry(SMALL)], Fault::Nothing, &loads).unwrap();
+    let report = markdown(&records, OURS).unwrap();
+    let lose = report.split_once("\n## Where we lose\n").unwrap().1;
+    let lose = lose.split("\n## ").next().unwrap();
+    // The fake holds 3,000 rows in 100 bytes, which no table of ours does.
+    for size in [
+        "cold_bytes_with_index",
+        "cold_bytes_with_index_and_filter",
+        "hot_bytes",
+    ] {
+        let ours = runs_of(&records[0], size, OURS)[0];
+        let line = format!(
+            "- {size}: fake is better: median of the runs 100 against our {ours:.0} (bytes)."
+        );
+        assert!(lose.lines().any(|l| l == line), "{line}\n{lose}");
+    }
+    assert!(!lose.contains("Could not be compared"), "{lose}");
 }
 
 #[test]
