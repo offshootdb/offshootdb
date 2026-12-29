@@ -77,7 +77,10 @@ impl Rival for Memory {
     }
 
     fn settings(&self) -> Result<BTreeMap<String, String>> {
-        Ok(BTreeMap::from([("kept".into(), "in memory".into())]))
+        Ok(BTreeMap::from([
+            ("kept".into(), "in memory".into()),
+            ("settled".into(), self.settled.to_string()),
+        ]))
     }
 
     fn load(
@@ -345,6 +348,8 @@ fn a_thousand_rows_are_loaded_sized_scanned_and_read() {
     );
     assert_eq!(system.settings["profile"], "plain");
     assert_eq!(system.settings["kept"], "in memory");
+    // What settling changes, as the files of a compaction, is in the settings of the record.
+    assert_eq!(system.settings["settled"], "true");
     assert_eq!(record.settings["point_read_per_second"], "1000");
     assert_eq!(lab.opened.borrow().len(), 3);
     assert_eq!(
@@ -427,6 +432,9 @@ fn what_a_rival_cannot_do_is_a_note() {
     }
     assert!(metric(&record, "point_read", "no-reads").is_none());
     assert!(metric(&record, "size", "no-settle").is_none());
+    // A rival that cannot settle still says how it is set.
+    let unsettled = record.systems.iter().find(|s| s.name == "no-settle");
+    assert_eq!(unsettled.unwrap().settings["settled"], "false");
     // What the rival could do is still measured, once in each run.
     for (name, system) in [
         ("load_rows", "no-reads"),
