@@ -4,19 +4,18 @@ Phase 1 is almost built. Gate 1 is what blocks the rest, and one of its rules is
 
 ## Being worked on
 
-- **Decoding of `nyc-yellow-taxi`.** The short server test found two causes. The compiler reads dictionaries with the gather instruction of the processor, which Intel's fix for the Downfall flaw made slow on this one. And a text column that has one value, or none, in a block is written row by row. Both have a fix that was tried on the server and is not on `main` yet.
+- **M03-S16, faster numbers and headers in hot blocks,** is built and waits to be merged. The short server test found that the compiler reads dictionaries with the gather instruction of the processor, which Intel's fix for the Downfall flaw made slow on that server. That is gone, and what every column of every dataset pays for a batch is smaller. On GitHub's machines with AVX-512 `nyc-yellow-taxi` decodes 19 to 41% faster at full size, `orders` 6 to 14% and `events` 8 to 19% at a scale of 100, and no dataset got slower beyond what the runs vary.
 
 ## What comes next
 
-1. **Get `nyc-yellow-taxi` over 3, and `orders` clear of it,** with the two fixes and what else the profiles of the server show.
-2. **Try it on x86_64 machines of GitHub,** then once more on the server before window 1.
+1. **Merge M03-S16.**
+2. **The short server test once more,** about an hour on the same kind of server. The machines of GitHub have no slow gather, so only this shows whether `nyc-yellow-taxi` is over 3 there. The guess is 3.1 to 3.2.
 3. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
 4. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
 5. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
 
 ## Decisions that wait for you
 
-- **How Parquet is built for the gate.** The gate builds everything with `target-cpu=native`, and on the Intel E-2388G this makes Parquet use the slow gather instruction too. Built without it, Parquet decodes `nyc-yellow-taxi` 18% faster and we 12% faster, so we would be at 2.64 times. Holding ourselves to the faster Parquet makes the gate harder and its result easier to defend.
 - **Block size of cold blocks:** 64 KB now. 128 KB makes every cold table smaller and gives `oasst1` a margin against RocksDB, but a cold read fetches twice as much (spec section 13).
 - **Two texts to correct:** the table of spec 6.5 says "Same" for numbers in cold blocks, and contracts B3 lists the encoding ids up to 14. M03-S13 added 15 to 17.
 - **BranchBench:** ask its authors for permission. M17-S4 cannot start without a yes.
@@ -34,7 +33,7 @@ These numbers count for no gate. Decoding and single rows are from 30 December 2
 | toolcalls | 3.39 | 1.052 | 0.974 |
 | orders | 3.05 | 1.125 | 0.783 |
 
-At a scale of 100 the same server gave 3.77, 3.16, 4.14, 3.58, 3.43 and 3.13 times, so the scale matters: `nyc-yellow-taxi` loses 12% at full size.
+At a scale of 100 the same server gave 3.77, 3.16, 4.14, 3.58, 3.43 and 3.13 times, so the scale matters: `nyc-yellow-taxi` loses 12% at full size. All of this is before M03-S16, and with a Parquet that used the slow gather too. Built without it, Parquet decodes `nyc-yellow-taxi` 18% faster and we were at 2.64.
 
 The processor matters much. Decoding, times Parquet, on each that was tried, before M03-S15:
 
@@ -65,6 +64,7 @@ The fourth rule, one row from a hot block in under 20 microseconds at p99, is me
 ## What changed since the plan was written
 
 - **The repository is public** since 26 December 2026, before Gate 2 as the plan had it. `main` is protected: a pull request and a green `ci-ok` are needed, for administrators too. Hosted CI is free for a public repository.
-- **Slices were added to M03** because a rehearsal missed two rules of Gate 1: M03-S12 made hot decoding about twice as fast, M03-S13 made cold blocks smaller, so that every size rule is met, and M03-S14 and M03-S15 made numbers and text decode faster again. M03-S13 changed `docs/format.md`, and the owner's merge signed it.
+- **Slices were added to M03** because a rehearsal missed two rules of Gate 1: M03-S12 made hot decoding about twice as fast, M03-S13 made cold blocks smaller, so that every size rule is met, M03-S14 and M03-S15 made numbers and text decode faster again, and M03-S16 does so for what the server test found. M03-S13 changed `docs/format.md`, and the owner's merge signed it.
 - **Hot text stays compressed.** You decided it on 29 December 2026, with three more things about M03-S15: the checksum gets a version for AVX-512 (contracts A7), a test limits the padding of cold blocks to 5% of their bytes where it compared it with that of hot ones, and hot tables may take 24 to 55% longer to build where there is much text.
+- **Gate 1 compares with a faster Parquet.** You decided it on 30 December 2026. Where the microcode makes gather slow, everything is built without it, which helps Parquet more than us, and `gate1` refuses another build.
 - **M09-S7 needs a new prompt** before it runs: it still writes a checklist for going public.
