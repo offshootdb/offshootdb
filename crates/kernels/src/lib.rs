@@ -11,6 +11,8 @@ pub mod filter;
 pub mod fsst;
 pub mod keycmp;
 mod level;
+pub mod lookup;
 pub mod texts;
 pub mod unpack;
 pub mod utf8;
+pub mod widen;

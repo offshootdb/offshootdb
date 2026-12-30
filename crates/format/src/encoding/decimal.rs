@@ -12,6 +12,7 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use base::{BATCH_ROWS, ColumnVector, Error, Result, Value};
+use kernels::widen;
 
 /// The bytes of the reference of a batch.
 const REFERENCE: usize = 16;
@@ -132,21 +133,25 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
         let to = as_i128_mut(&mut out.data)?;
         with_slots(|differences: &mut [u64; _]| {
             packed.unpack(differences)?;
-            let differences = differences.iter().take(rows).copied();
+            let differences = differences.get(..rows).unwrap_or_default();
             // At least the largest difference, and found by a loop for wide registers.
-            let bound = differences.clone().fold(0, |bits, d| bits | d);
+            let bound = differences.iter().fold(0, |bits, d| bits | d);
             let reference_64 = i64::try_from(reference).ok();
             if let Some(reference) =
                 reference_64.filter(|reference| reference.checked_add_unsigned(bound).is_some())
             {
-                // Every sum fits 64 bits, which the compiler adds for several rows together.
-                to.extend(differences.map(|d| i128::from(reference.wrapping_add_unsigned(d))));
+                // Every sum fits 64 bits, so several rows are added together.
+                widen::append(reference, differences, to);
                 return Ok(());
             }
             // The largest sum fits, so every sum does.
-            let largest = differences.clone().max().unwrap_or(0);
+            let largest = differences.iter().copied().max().unwrap_or(0);
             sum(reference, largest, view.batch_offset(batch))?;
-            to.extend(differences.map(|d| reference.wrapping_add(i128::from(d))));
+            to.extend(
+                differences
+                    .iter()
+                    .map(|&d| reference.wrapping_add(i128::from(d))),
+            );
             Ok(())
         })?;
         view.finish_batch(batch, out)

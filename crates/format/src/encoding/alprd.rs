@@ -299,14 +299,14 @@ impl Column<'_> {
         with_slots(|rights: &mut [T::Lane; SLOTS]| {
             parsed.rights.unpack(rights)?;
             // The largest code and every bit of the right parts, so that the loop below is plain.
-            let codes = codes.iter().take(rows);
+            let codes = codes.get(..rows).unwrap_or_default();
             let rights = rights.get(..rows).unwrap_or_default();
-            self.check_code(codes.clone().copied().max().unwrap_or(0), at)?;
+            self.check_code(codes.iter().copied().max().unwrap_or(0), at)?;
             self.check_right(rights.iter().fold(0, |all, r| all | r.to_u64()), at)?;
-            values.extend(codes.zip(rights).map(|(&code, right)| {
-                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
-                T::from_bits(parts.get(place).copied().unwrap_or(0) | right.to_u64())
-            }));
+            T::look_up(parts, codes, values)?;
+            for (value, right) in values.iter_mut().zip(rights) {
+                *value = T::from_bits(value.bits() | right.to_u64());
+            }
             for (position, left) in parsed.exceptions.iter() {
                 self.check_left(left, at)?;
                 // A position past the rows of a short batch is a slot that is not read.
@@ -344,10 +344,8 @@ impl Column<'_> {
             parsed.codes.unpack(&mut codes)?;
             let codes = codes.get(..rows).unwrap_or_default();
             self.check_code(codes.iter().copied().max().unwrap_or(0), at)?;
-            values.extend(codes.iter().map(|&code| {
-                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
-                parts.get(place).copied().unwrap_or(first)
-            }));
+            let parts = self.parts.map(|part| u64::from(part) << self.p);
+            T::look_up(parts, codes, values)?;
         }
         for (position, left) in parsed.exceptions.iter() {
             self.check_left(left, at)?;

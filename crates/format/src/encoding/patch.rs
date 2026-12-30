@@ -84,16 +84,11 @@ impl<'a> Patches<'a> {
             .ok_or_else(short)?;
         let positions = list.get(..2 * count).ok_or_else(short)?.as_chunks().0;
         let values = list.get(values_at..).ok_or_else(short)?;
-        let mut before = None;
-        for (index, &position) in positions.iter().enumerate() {
-            let position = u16::from_le_bytes(position);
-            if usize::from(position) >= POSITIONS || before.is_some_and(|b| b >= position) {
-                return Err(corrupt(
-                    "patch positions that do not rise or reach 1,024",
-                    2 * index as u64,
-                ));
-            }
-            before = Some(position);
+        if let Some(index) = wrong_position(positions) {
+            return Err(corrupt(
+                "patch positions that do not rise or reach 1,024",
+                2 * index as u64,
+            ));
         }
         Ok(Patches {
             positions,
@@ -138,12 +133,34 @@ impl<'a> Patches<'a> {
     }
 }
 
+/// The first position that is not above the one before it, or not under 1,024.
+fn wrong_position(positions: &[[u8; 2]]) -> Option<usize> {
+    let position = |bytes: &[u8; 2]| u16::from_le_bytes(*bytes);
+    let falls = |(before, after): (&[u8; 2], &[u8; 2])| position(before) >= position(after);
+    let pairs = || positions.iter().zip(positions.iter().skip(1));
+    // All of them without a branch, which wide loops do. As they rise, the last is the highest.
+    let wrong = pairs().fold(false, |wrong, pair| wrong | falls(pair));
+    let past = |bytes: &[u8; 2]| usize::from(position(bytes)) >= POSITIONS;
+    if !wrong && !positions.last().is_some_and(past) {
+        return None;
+    }
+    let fall = pairs().position(falls).map(|index| index + 1);
+    let past = positions.iter().position(past);
+    fall.into_iter().chain(past).min()
+}
+
 /// Up to eight little-endian bytes as a number.
 fn little(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .rev()
-        .fold(0, |number, &byte| number << 8 | u64::from(byte))
+    // The three widths that a patch can have, each in one load.
+    match *bytes {
+        [a, b] => u16::from_le_bytes([a, b]).into(),
+        [a, b, c, d] => u32::from_le_bytes([a, b, c, d]).into(),
+        [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+        _ => bytes
+            .iter()
+            .rev()
+            .fold(0, |number, &byte| number << 8 | u64::from(byte)),
+    }
 }
 
 #[cfg(test)]

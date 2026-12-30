@@ -18,7 +18,7 @@ use crate::encoding::plain::{missing_row, shared_at};
 use crate::encoding::squeeze::{Squeezed, write_squeezed};
 use crate::encoding::{Encoding, by_id, fsst, plain, takes};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value, VarBytes};
-use kernels::texts;
+use kernels::{lookup, texts};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -378,18 +378,16 @@ fn expand_fixed(
 /// Appends the entry of each code to a column of numbers, straight from one raw batch of entries.
 /// `false`, with nothing appended, for a column that is not of numbers. Every code must be one of
 /// an entry.
-fn gather_numbers(entries: &[u8], codes: &Codes<'_>, out: &mut ColumnData) -> bool {
+fn gather_numbers(entries: &[u8], codes: &Codes<'_>, out: &mut ColumnData) -> Result<bool> {
     macro_rules! numbers {
-        ($values:expr, $type:ty) => {{
+        ($values:expr, $type:ty, $each:expr) => {{
             let (entries, _) = entries.as_chunks();
             let number = |code: usize| {
                 let entry = entries.get(code).copied().unwrap_or_default();
                 <$type>::from_le_bytes(entry)
             };
             match codes {
-                Codes::Each(codes) => {
-                    $values.extend(codes.iter().map(|&code| number(usize::from(code))));
-                }
+                Codes::Each(codes) => $each(entries, codes, $values, &number)?,
                 Codes::Mostly0(rows, patches) => {
                     $values.resize(*rows, number(0));
                     for (position, code) in patches.iter() {
@@ -400,9 +398,25 @@ fn gather_numbers(entries: &[u8], codes: &Codes<'_>, out: &mut ColumnData) -> bo
                 }
             }
         }};
+        // The widths that the kernel has.
+        ($values:expr, $type:ty) => {
+            numbers!($values, $type, |entries, codes, values, _: &_| {
+                lookup::append(entries, codes, values)
+            })
+        };
+    }
+    /// The other widths, which no processor looks up several of at once.
+    fn one_by_one<const W: usize, T>(
+        _: &[[u8; W]],
+        codes: &[u16],
+        values: &mut Vec<T>,
+        number: &impl Fn(usize) -> T,
+    ) -> Result<()> {
+        values.extend(codes.iter().map(|&code| number(usize::from(code))));
+        Ok(())
     }
     match out {
-        ColumnData::I16(v) => numbers!(v, i16),
+        ColumnData::I16(v) => numbers!(v, i16, one_by_one),
         ColumnData::I32(v) | ColumnData::Date(v) => numbers!(v, i32),
         ColumnData::I64(v)
         | ColumnData::Time(v)
@@ -410,10 +424,10 @@ fn gather_numbers(entries: &[u8], codes: &Codes<'_>, out: &mut ColumnData) -> bo
         | ColumnData::TimestampTz(v) => numbers!(v, i64),
         ColumnData::F32(v) => numbers!(v, f32),
         ColumnData::F64(v) => numbers!(v, f64),
-        ColumnData::Decimal(v) => numbers!(v, i128),
-        _ => return false,
+        ColumnData::Decimal(v) => numbers!(v, i128, one_by_one),
+        _ => return Ok(false),
     }
-    true
+    Ok(true)
 }
 
 /// [`expand_fixed`] for entries of `W` bytes, which the compiler then copies in one load.
@@ -780,7 +794,7 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
             if used.any(|(_, code)| code as usize >= entries.rows()) {
                 return Err(no_entry(&view, batch));
             }
-            if gather_numbers(raw, &Codes::Mostly0(rows, patches), &mut out.data) {
+            if gather_numbers(raw, &Codes::Mostly0(rows, patches), &mut out.data)? {
                 return view.finish_batch(batch, out);
             }
         }
@@ -794,8 +808,10 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
         }
         match view.class().stored_width() {
             Some(width) => {
-                let gathered = one_batch
-                    .is_some_and(|raw| gather_numbers(raw, &Codes::Each(codes), &mut out.data));
+                let gathered = match one_batch {
+                    Some(raw) => gather_numbers(raw, &Codes::Each(codes), &mut out.data)?,
+                    None => false,
+                };
                 if !gathered {
                     let at = view.batch_offset(batch);
                     expand_fixed((&entries, shared), codes, width, out, at)?;

@@ -14,7 +14,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_bytes_mut, batch_ranges, column_len,
     decode_or_clear, fill_nulls, read_fixed, storage_value, value_bytes,
 };
-use base::{ColumnData, ColumnVector, Error, Result, Value};
+use base::{ColumnData, ColumnVector, Error, Result, Value, VarBytes};
 use std::ops::Range;
 
 /// The bytes of copies of a value of fixed width that go into a column at once.
@@ -99,6 +99,33 @@ fn push_copies(data: &mut ColumnData, value: &[u8], count: usize, at: usize) -> 
     Ok(())
 }
 
+/// Appends the value once for each of these rows, and an empty one for each that is null. `values`
+/// is empty, and [`fits`] has seen that they are at most 8 MiB together.
+fn push_texts(values: &mut VarBytes, value: &[u8], view: &ColumnView<'_>, rows: Range<usize>) {
+    let len = value.len() as u32;
+    let mut end = 0;
+    if len > 0 && view.nulls() == 0 {
+        values
+            .offsets
+            .extend((1..=rows.len() as u32).map(|row| row * len));
+        end = rows.len() as u32 * len;
+    } else if len > 0 {
+        values.offsets.extend(rows.map(|row| {
+            end += if view.is_null(row) { 0 } else { len };
+            end
+        }));
+    } else {
+        values.offsets.resize(1 + rows.len(), 0);
+    }
+    let copies = end.checked_div(len).unwrap_or(0) as usize;
+    match *value {
+        [byte] => values.bytes.resize(copies, byte),
+        _ => values
+            .bytes
+            .extend(std::iter::repeat_n(value, copies).flatten()),
+    }
+}
+
 impl Encoding for Constant {
     fn id(&self) -> EncodingId {
         EncodingId::CONSTANT
@@ -159,10 +186,7 @@ impl Encoding for Constant {
                 }
                 None => {
                     let values = as_bytes_mut(&mut out.data)?;
-                    for row in rows {
-                        let value = value.filter(|_| !view.is_null(row));
-                        values.push(value.unwrap_or_default())?;
-                    }
+                    push_texts(values, value.unwrap_or_default(), &view, rows);
                 }
             }
             view.finish_batch(batch, out)

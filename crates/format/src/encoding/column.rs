@@ -654,16 +654,22 @@ impl<'a> ColumnView<'a> {
                 table as u64,
             ));
         }
-        for batch in 1..=batches {
-            let next = view.offset(batch);
-            if next < round8(end) || next > data.len() {
-                return Err(corrupt(
-                    "a batch offset that falls or passes the column",
-                    (table + 4 * batch) as u64,
-                ));
-            }
-            end = next;
+        // Every offset without a branch, which wide loops do. One that is wrong is then looked for.
+        let (entries, _) = offsets.as_chunks();
+        let pairs = || entries.iter().zip(entries.iter().skip(1));
+        let wrong = |(before, next): (&[u8; 4], &[u8; 4])| {
+            let before = u64::from(u32::from_le_bytes(*before));
+            let next = u64::from(u32::from_le_bytes(*next));
+            (next < ((before + 7) & !7)) | (next > data.len() as u64)
+        };
+        if pairs().fold(false, |any, pair| any | wrong(pair)) {
+            let batch = pairs().position(wrong).map_or(0, |before| before + 1);
+            return Err(corrupt(
+                "a batch offset that falls or passes the column",
+                (table + 4 * batch) as u64,
+            ));
         }
+        end = view.offset(batches);
         if end != data.len() {
             return Err(corrupt(
                 "a column that does not end with its last batch",

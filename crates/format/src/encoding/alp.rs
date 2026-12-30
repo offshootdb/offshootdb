@@ -8,7 +8,7 @@
 //! [`Float`] and the sample are shared with ALP-RD, encoding 13, and the pairs and the integers of
 //! a batch with the squeezed numbers of cold blocks, encoding 15.
 
-use crate::block::{EncodingId, corrupt, offset_by, round8};
+use crate::block::{EncodingId, MAX_ALPRD_LEFT_PARTS, corrupt, offset_by, round8};
 use crate::encoding::Encoding;
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_f32, as_f32_mut, as_f64, as_f64_mut, column_len,
@@ -17,6 +17,7 @@ use crate::encoding::column::{
 use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
+use kernels::lookup;
 use kernels::unpack::Lane;
 use std::cmp::Reverse;
 
@@ -127,6 +128,14 @@ pub(crate) trait Float: Copy + 'static {
     /// `(float(d) * F[f]) * G[e]`, the lane read as a signed number: each step rounded to
     /// nearest, two multiplications in this order, never fused.
     fn from_integer(d: Self::Lane, factor: Self, inverse: Self) -> Self;
+
+    /// Appends the float whose bits are `parts[code]` for each code. A code without a part is
+    /// `InvalidArgument`.
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<Self>,
+    ) -> Result<()>;
 }
 
 impl Float for f64 {
@@ -165,6 +174,14 @@ impl Float for f64 {
     fn from_integer(d: u64, factor: f64, inverse: f64) -> f64 {
         d as i64 as f64 * factor * inverse
     }
+
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<f64>,
+    ) -> Result<()> {
+        lookup::append(&parts.map(u64::to_le_bytes), codes, out)
+    }
 }
 
 impl Float for f32 {
@@ -201,6 +218,14 @@ impl Float for f32 {
 
     fn from_integer(d: u32, factor: f32, inverse: f32) -> f32 {
         d as i32 as f32 * factor * inverse
+    }
+
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<f32>,
+    ) -> Result<()> {
+        lookup::append(&parts.map(|part| (part as u32).to_le_bytes()), codes, out)
     }
 }
 
