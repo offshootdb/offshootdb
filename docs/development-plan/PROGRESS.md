@@ -4,12 +4,12 @@ Phase 1 is almost built. Gate 1 is what blocks the rest, and one of its rules is
 
 ## Being worked on
 
-- **M03-S16, faster numbers and headers in hot blocks,** is built and waits to be merged. The short server test found that the compiler reads dictionaries with the gather instruction of the processor, which Intel's fix for the Downfall flaw made slow on that server. That is gone, and what every column of every dataset pays for a batch is smaller. On GitHub's machines with AVX-512 `nyc-yellow-taxi` decodes 19 to 41% faster at full size, `orders` 6 to 14% and `events` 8 to 19% at a scale of 100, and no dataset got slower beyond what the runs vary.
+- **M03-S16, faster decoding of hot blocks,** is built and waits for the server test, as you decided on 30 December 2026: first about 3.2 times on GitHub's machines, then the server. At full size `nyc-yellow-taxi` is now at 3.20 to 4.28 times the faster Parquet on every one of the 24 machines tried, where it was at 2.59 to 3.09. With AVX-512, which the plan's servers have, all six datasets are over 3.2. Without it the four with much text are at 2.2 to 2.9. No dataset got slower beyond what the runs vary. What helped most, besides the slow gather instruction that is gone: headers are no longer copied for each batch, which every column of every dataset pays, and which makes reads of one row 4 to 19% faster too.
 
 ## What comes next
 
-1. **Merge M03-S16.**
-2. **The short server test once more,** about an hour on the same kind of server. The machines of GitHub have no slow gather, so only this shows whether `nyc-yellow-taxi` is over 3 there. The guess is 3.1 to 3.2.
+1. **The short server test once more,** with M03-S16 and the faster Parquet, about an hour on the same kind of server. The machines of GitHub have no slow gather, so only this shows whether `nyc-yellow-taxi` is over 3 there. The guess is 3.2 to 3.3.
+2. **Merge M03-S16.**
 3. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
 4. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
 5. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
@@ -58,6 +58,17 @@ With M03-S15, measured on 28 and 29 December. The first five lines are without i
 | Granite Rapids, checksum | 3.22 | 3.38 | 3.48 | 3.29 | 3.27 | 3.09 |
 | Ice Lake, checksum | 3.07 | 2.74 | 4.36 | 3.71 | 3.47 | 3.52 |
 | Zen 4, checksum | 3.69 | 3.38 | 4.43 | 3.76 | 3.50 | 3.07 |
+
+With M03-S16, on 30 and 31 December, against the faster Parquet, the lowest of each kind. The last column has all rows of `nyc-yellow-taxi`, which is what the gate takes:
+
+| Processor | events | taxi | chat | oasst1 | toolcalls | orders | taxi, all rows |
+|---|---|---|---|---|---|---|---|
+| Granite Rapids (5) | 3.78 | 3.97 | 3.52 | 3.36 | 3.21 | 3.21 | 3.77 |
+| Emerald Rapids (2) | 4.05 | 4.10 | 3.60 | 3.36 | 3.40 | 3.26 | 3.93 |
+| Zen 5 (3) | 4.53 | 4.46 | 5.39 | 5.01 | 4.59 | 3.73 | 4.12 |
+| Zen 4 (4) | 4.56 | 4.23 | 3.62 | 3.78 | 3.50 | 3.32 | 3.95 |
+| Zen 4 without AVX-512 (2) | 4.29 | 3.84 | 2.88 | 2.72 | 2.75 | 2.75 | 3.62 |
+| Zen 3, which has none (8) | 4.10 | 3.49 | 2.50 | 2.24 | 2.30 | 2.48 | 3.20 |
 
 The fourth rule, one row from a hot block in under 20 microseconds at p99, is met on the rented server: 13.7 for `events`, 12.7 for `nyc-yellow-taxi`, 14.1 for `chat`, 14.6 for `oasst1`, 14.8 for `toolcalls`, 11.7 for `orders`. It is 15 to 20 with the turbo of the processor off. Memory in pages of 2 MB changes nothing. The shared machines gave more: 14 to 21 on Zen 5, 18 to 20 on Zen 4 with the new checksum, 24 to 28 on Zen 3 and 24 to 36 on Intel.
 
