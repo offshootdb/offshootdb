@@ -219,9 +219,8 @@ mod avx2 {
         }
         // The checksum so far counts as a part of the first four bytes.
         let start = _mm256_set_epi32(0, 0, 0, 0, 0, 0, 0, (!seed).cast_signed());
-        if let [first, ..] = &mut held {
-            *first = _mm256_xor_si256(*first, start);
-        }
+        let [first, ..] = &mut held;
+        *first = _mm256_xor_si256(*first, start);
         let by = both(BY_2048);
         for next in eights {
             for (held, next) in held.iter_mut().zip(next) {

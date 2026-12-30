@@ -251,9 +251,10 @@ mod avx2 {
                 codes: &[u16],
                 places: &mut [MaybeUninit<[u8; $width]>],
             ) {
-                // SAFETY: `permutations_256` gives this version only to a machine that has AVX2.
                 match entries.len() {
+                    // SAFETY: `permutations_256` gives this version only to a machine with AVX2.
                     1..=LANES => unsafe { $inner::<false>(entries, codes, places) },
+                    // SAFETY: as above.
                     9..=16 => unsafe { $inner::<true>(entries, codes, places) },
                     _ => loads::$name(entries, codes, places),
                 }
