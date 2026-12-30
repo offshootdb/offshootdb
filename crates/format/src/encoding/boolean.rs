@@ -3,7 +3,7 @@
 
 use crate::block::{EncodingId, corrupt};
 use crate::encoding::Encoding;
-use crate::encoding::bitpack::{exact_length, parse_without_shared, rows_and_nulls};
+use crate::encoding::bitpack::{exact_length, read_without_shared, rows_and_nulls};
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_bool, as_bool_mut, batch_ranges, column_len,
     decode_or_clear, fill_nulls,
@@ -83,7 +83,8 @@ impl Encoding for Boolean {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = parse_without_shared(data, EncodingId::BOOLEAN)?;
+            let mut view = ColumnView::empty();
+            read_without_shared(&mut view, data, EncodingId::BOOLEAN)?;
             view.check_output(&out.data)?;
             let words = words(&view, batch)?;
             let rows = view.batch_rows(batch).len();
@@ -93,7 +94,8 @@ impl Encoding for Boolean {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = parse_without_shared(data, EncodingId::BOOLEAN)?;
+        let mut view = ColumnView::empty();
+        read_without_shared(&mut view, data, EncodingId::BOOLEAN)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

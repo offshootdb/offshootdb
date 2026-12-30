@@ -256,7 +256,8 @@ impl Encoding for Plain {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::PLAIN)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::PLAIN)?;
             view.check_output(&out.data)?;
             no_shared(&view)?;
             let mut lengths = [0; SLOTS];
@@ -270,7 +271,8 @@ impl Encoding for Plain {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::PLAIN)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::PLAIN)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

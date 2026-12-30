@@ -163,7 +163,8 @@ impl Encoding for Constant {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::CONSTANT)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::CONSTANT)?;
             view.check_output(&out.data)?;
             check_batch(&view, batch)?;
             let value = value_of(&view)?;
@@ -204,7 +205,8 @@ impl Encoding for Constant {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::CONSTANT)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::CONSTANT)?;
         let (batch, _) = view.locate(row)?;
         check_batch(&view, batch)?;
         match value_of(&view)? {

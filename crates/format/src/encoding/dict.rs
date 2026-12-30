@@ -218,12 +218,12 @@ fn shared_size(id: EncodingId, entries: &ColumnVector) -> Option<usize> {
     plain::estimate_by_share(entries, |part| Some(shared_of(id, part).ok()?.len()))
 }
 
-/// The column of the entries, checked, with its own bytes.
+/// Reads the column of the entries, checks it, and gives its own bytes.
 #[inline]
-fn entries_of<'a>(view: &ColumnView<'a>) -> Result<(ColumnView<'a>, &'a [u8])> {
+fn read_entries<'a>(view: &ColumnView<'a>, entries: &mut ColumnView<'a>) -> Result<&'a [u8]> {
     let shared = view.shared();
     let at = shared_at(view);
-    let entries = ColumnView::parse(shared).map_err(|error| offset_by(error, at))?;
+    entries.read(shared).map_err(|error| offset_by(error, at))?;
     let refuse = |what| Err(corrupt(what, at as u64));
     if entries.class() != view.class() {
         return refuse("dictionary entries of another class");
@@ -238,7 +238,7 @@ fn entries_of<'a>(view: &ColumnView<'a>) -> Result<(ColumnView<'a>, &'a [u8])> {
     if entries.rows() > MAX_DICT_ENTRIES {
         return refuse("a dictionary of too many entries");
     }
-    Ok((entries, shared))
+    Ok(shared)
 }
 
 /// The codes of the rows of one batch.
@@ -622,7 +622,8 @@ fn expand_bytes(
     (codes, mostly_0): (&[u16], Option<Patches<'_>>),
     out: &mut ColumnVector,
 ) -> Result<()> {
-    let (entries, shared) = entries_of(view)?;
+    let mut entries = ColumnView::empty();
+    let shared = read_entries(view, &mut entries)?;
     let at = shared_at(view);
     let table = match entries.encoding() {
         EncodingId::FSST => Some(fsst::table_of(&entries).map_err(|error| offset_by(error, at))?),
@@ -776,9 +777,11 @@ fn encode(id: EncodingId, column: &ColumnVector, out: &mut Vec<u8>) -> Result<()
 
 fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
     decode_or_clear(out, |out| {
-        let view = ColumnView::parse_as(data, id)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, id)?;
         view.check_output(&out.data)?;
-        let (entries, shared) = entries_of(&view)?;
+        let mut entries = ColumnView::empty();
+        let shared = read_entries(&view, &mut entries)?;
         let rows = view.batch_rows(batch).len();
         // Raw entries that are all in one batch are looked up where they are.
         let one_batch = match view.class().stored_width() {
@@ -829,8 +832,9 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
 /// The smallest and the largest of the entries, when they are decimals and fewer than the rows of a
 /// batch.
 fn decimal_bounds(data: &[u8]) -> Option<(i128, i128)> {
-    let view = ColumnView::parse_as(data, EncodingId::DICTIONARY).ok()?;
-    let (entries, _) = entries_of(&view).ok()?;
+    let (mut view, mut entries) = (ColumnView::empty(), ColumnView::empty());
+    view.read_as(data, EncodingId::DICTIONARY).ok()?;
+    read_entries(&view, &mut entries).ok()?;
     if view.class() != StorageClass::I128 || entries.batches() != 1 {
         return None;
     }
@@ -862,12 +866,14 @@ impl Encoding for Dictionary {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::DICTIONARY)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::DICTIONARY)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);
         }
-        let (entries, shared) = entries_of(&view)?;
+        let mut entries = ColumnView::empty();
+        let shared = read_entries(&view, &mut entries)?;
         // One code, without unpacking the others.
         let code = usize::from(codes_of(&view, batch)?.get(index)?);
         if code >= entries.rows() {

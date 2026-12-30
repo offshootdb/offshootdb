@@ -718,7 +718,8 @@ impl Encoding for Fsst {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::FSST)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::FSST)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);
@@ -751,7 +752,8 @@ pub(crate) fn decode_around(
     mut put: impl FnMut(usize, &mut VarBytes) -> Result<()>,
 ) -> Result<()> {
     decode_or_clear(out, |out| {
-        let view = ColumnView::parse_as(data, EncodingId::FSST)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::FSST)?;
         view.check_output(&out.data)?;
         let mut symbols = kernel::Symbols::empty();
         let used = read_for_many(view.shared(), &mut symbols)

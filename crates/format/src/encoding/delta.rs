@@ -7,7 +7,7 @@
 use crate::block::{EncodingId, corrupt};
 use crate::encoding::Encoding;
 use crate::encoding::bitpack::{
-    Integer, parse_without_shared, rows_and_nulls, whole_packed, with_integer,
+    Integer, read_without_shared, rows_and_nulls, whole_packed, with_integer,
 };
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, column_len, decode_or_clear, fill_nulls,
@@ -98,6 +98,7 @@ fn write_batches<I: Integer>(column: &ColumnVector, out: &mut Vec<u8>) -> Result
 }
 
 /// A batch whose length has been checked: the bytes of its bases, and its packed deltas.
+#[inline(always)]
 fn parts<'a, L: Lane>(view: &ColumnView<'a>, batch: usize) -> Result<(&'a [u8], Packed<'a, L>)> {
     let bytes = view.batch(batch)?;
     let at = view.batch_offset(batch);
@@ -138,11 +139,7 @@ fn read_batch<I: Integer>(
     let to = I::values_mut(&mut out.data)?;
     with_slots(|deltas| {
         packed.unpack(deltas)?;
-        with_slots(|values| {
-            delta::undelta(bases, deltas, values)?;
-            to.extend(values.iter().take(rows).map(|&v| I::from_lane(v)));
-            Ok(())
-        })
+        delta::append(bases, deltas, rows, to)
     })?;
     view.finish_batch(batch, out)
 }
@@ -184,14 +181,16 @@ impl Encoding for Delta {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = parse_without_shared(data, EncodingId::DELTA)?;
+            let mut view = ColumnView::empty();
+            read_without_shared(&mut view, data, EncodingId::DELTA)?;
             view.check_output(&out.data)?;
             with_integer!(view.class(), read_batch(&view, batch, out))
         })
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = parse_without_shared(data, EncodingId::DELTA)?;
+        let mut view = ColumnView::empty();
+        read_without_shared(&mut view, data, EncodingId::DELTA)?;
         let at = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

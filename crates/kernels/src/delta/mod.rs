@@ -9,13 +9,13 @@ mod scalar;
 mod x86;
 
 use crate::level;
-use crate::unpack::{Lane, Token, VALUES};
+use crate::unpack::{Lane, Slots, Token, VALUES, append_batch, slots_of};
 use base::{Error, Result};
 use std::sync::OnceLock;
 
 /// The function of one version for one lane type. Its caller has checked that `bases` holds
 /// `1,024 / T` numbers.
-pub(crate) type UndeltaFn<L> = fn(bases: &[L], deltas: &[L; VALUES], out: &mut [L; VALUES]);
+pub(crate) type UndeltaFn<L> = fn(bases: &[L], deltas: &[L; VALUES], out: &mut Slots<L>);
 
 /// One version of the kernel. [`Table::undelta`] checks the arguments, then calls it.
 #[doc(hidden)]
@@ -39,15 +39,35 @@ impl Table {
         deltas: &[L; VALUES],
         out: &mut [L; VALUES],
     ) -> Result<()> {
-        let lanes = VALUES / usize::from(L::BITS);
-        if bases.len() != lanes {
-            return Err(Error::InvalidArgument(format!(
-                "{} bases for {lanes} delta lanes",
-                bases.len()
-            )));
-        }
-        L::undelta_fn(self, Token)(bases, deltas, out);
+        check(bases)?;
+        L::undelta_fn(self, Token)(bases, deltas, slots_of(out));
         Ok(())
+    }
+
+    /// [`append`] with this version.
+    pub fn append<L: Lane>(
+        &self,
+        bases: &[L],
+        deltas: &[L; VALUES],
+        rows: usize,
+        out: &mut Vec<L::Signed>,
+    ) -> Result<()> {
+        check(bases)?;
+        append_batch(rows, out, |slots| {
+            L::undelta_fn(self, Token)(bases, deltas, slots);
+        })
+    }
+}
+
+fn check<L: Lane>(bases: &[L]) -> Result<()> {
+    let lanes = VALUES / usize::from(L::BITS);
+    if bases.len() == lanes {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "{} bases for {lanes} delta lanes",
+            bases.len()
+        )))
     }
 }
 
@@ -55,6 +75,18 @@ impl Table {
 /// another count is `InvalidArgument`.
 pub fn undelta<L: Lane>(bases: &[L], deltas: &[L; VALUES], out: &mut [L; VALUES]) -> Result<()> {
     active().undelta(bases, deltas, out)
+}
+
+/// Appends the first `rows` of the values that [`undelta`] gives to `out`, as signed ones. `out` gets
+/// room for a whole batch. More than 1,024 rows are `InvalidArgument`, as is what [`undelta`]
+/// refuses, with nothing appended.
+pub fn append<L: Lane>(
+    bases: &[L],
+    deltas: &[L; VALUES],
+    rows: usize,
+    out: &mut Vec<L::Signed>,
+) -> Result<()> {
+    active().append(bases, deltas, rows, out)
 }
 
 /// The versions this machine can run, the plain one first. For tests.

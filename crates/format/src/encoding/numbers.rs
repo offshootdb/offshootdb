@@ -9,7 +9,7 @@
 use crate::block::{EncodingId, corrupt, offset_by, round8};
 use crate::encoding::Encoding;
 use crate::encoding::alp::{self, Float, Scale, as_signed};
-use crate::encoding::bitpack::{exact_length, parse_without_shared};
+use crate::encoding::bitpack::{exact_length, read_without_shared};
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_f32, as_f64, as_i16, as_i16_mut, as_i32,
     as_i32_mut, as_i64, as_i64_mut, as_i128, as_i128_mut, decode_or_clear, fill_nulls,
@@ -390,7 +390,8 @@ impl Encoding for Numbers {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = parse_without_shared(data, EncodingId::SQUEEZED)?;
+            let mut view = ColumnView::empty();
+            read_without_shared(&mut view, data, EncodingId::SQUEEZED)?;
             view.check_output(&out.data)?;
             read(&view, batch, &mut out.data)?;
             view.finish_batch(batch, out)

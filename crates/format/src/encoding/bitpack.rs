@@ -10,7 +10,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, PRELUDE_BYTES, StorageClass, as_i16, as_i16_mut, as_i32, as_i32_mut,
     as_i64, as_i64_mut, column_len, decode_or_clear, fill_nulls,
 };
-use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
+use crate::encoding::packed::{Packed, packed_size, write_packed};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
 use kernels::unpack::Lane;
 
@@ -19,7 +19,7 @@ pub struct BitPacked;
 
 /// An integer of storage class 2, 3 or 4, and the lane of its packed batches.
 pub(crate) trait Integer: Copy + 'static {
-    type Lane: Lane;
+    type Lane: Lane<Signed = Self>;
     /// The value's bits.
     fn to_lane(self) -> Self::Lane;
     fn from_lane(lane: Self::Lane) -> Self;
@@ -107,10 +107,13 @@ pub(crate) fn shared_offset(view: &ColumnView<'_>) -> usize {
 
 /// [`ColumnView::parse_as`] for an encoding without a shared part: column data that has one is
 /// `Corrupt`.
-pub(crate) fn parse_without_shared(data: &[u8], encoding: EncodingId) -> Result<ColumnView<'_>> {
-    let view = ColumnView::parse_as(data, encoding)?;
-    check_no_shared(&view)?;
-    Ok(view)
+pub(crate) fn read_without_shared<'a>(
+    view: &mut ColumnView<'a>,
+    data: &'a [u8],
+    encoding: EncodingId,
+) -> Result<()> {
+    view.read_as(data, encoding)?;
+    check_no_shared(view)
 }
 
 fn check_no_shared(view: &ColumnView<'_>) -> Result<()> {
@@ -213,12 +216,7 @@ fn read_batch<I: Integer>(
     let bytes = view.batch(batch)?;
     let packed = whole_packed::<I::Lane>(bytes, with_reference, view.batch_offset(batch))?;
     let rows = view.batch_rows(batch).len();
-    let to = I::values_mut(&mut out.data)?;
-    with_slots(|numbers| {
-        packed.unpack(numbers)?;
-        to.extend(numbers.iter().take(rows).map(|&n| I::from_lane(n)));
-        Ok(())
-    })?;
+    packed.append(rows, I::values_mut(&mut out.data)?)?;
     view.finish_batch(batch, out)
 }
 
@@ -297,13 +295,15 @@ impl Encoding for BitPacked {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::BITPACKED)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::BITPACKED)?;
             decode_packed(&view, batch, false, out)
         })
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = parse_without_shared(data, EncodingId::BITPACKED)?;
+        let mut view = ColumnView::empty();
+        read_without_shared(&mut view, data, EncodingId::BITPACKED)?;
         decode_one_packed(&view, row, false)
     }
 }

@@ -586,13 +586,9 @@ impl<'a> BlockReader<'a> {
         if !is_column_of(&out.data, column.desc.ty) {
             *out = ColumnVector::new(column.desc.ty);
         }
-        let result = self
-            .decode_with_long_values(&column, batch, out)
-            .and_then(|()| column.check_values(batch, out));
-        if result.is_err() {
-            out.clear();
-        }
-        result
+        self.decode_with_long_values(&column, batch, out)
+            .and_then(|()| column.check_values(batch, out))
+            .inspect_err(|_| out.clear())
     }
 
     /// One value, as the column's type.
@@ -796,6 +792,7 @@ impl<'a> BlockReader<'a> {
     }
 
     /// The column at `place`, whose prelude must say what its entry says (5.1).
+    #[inline(always)]
     fn column(&self, place: usize) -> Result<Column<'_>> {
         let (Some(desc), Some(&class)) = (self.header.columns.get(place), self.classes.get(place))
         else {

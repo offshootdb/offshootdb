@@ -21,7 +21,7 @@ pub(super) fn table() -> Option<Table> {
 mod avx2 {
     #![allow(unsafe_code)]
 
-    use crate::unpack::VALUES;
+    use crate::unpack::{Slots, VALUES};
     use std::arch::x86_64::*;
     use std::array::from_fn;
 
@@ -29,11 +29,7 @@ mod avx2 {
     /// `$store` turns the block and writes it.
     macro_rules! undelta {
         ($type:ident, $n:literal, $rows:literal, $add:ident, $store:ident) => {
-            pub(super) fn $type(
-                bases: &[$type],
-                deltas: &[$type; VALUES],
-                out: &mut [$type; VALUES],
-            ) {
+            pub(super) fn $type(bases: &[$type], deltas: &[$type; VALUES], out: &mut Slots<$type>) {
                 /// `T`, the rows of a lane.
                 const ROWS: usize = <$type>::BITS as usize;
                 /// The registers that hold one row of every lane: 1,024 bits.
@@ -48,7 +44,7 @@ mod avx2 {
                 }
 
                 #[target_feature(enable = "avx2")]
-                fn wide(bases: &[$type], deltas: &[$type; VALUES], out: &mut [$type; VALUES]) {
+                fn wide(bases: &[$type], deltas: &[$type; VALUES], out: &mut Slots<$type>) {
                     let (bases, _) = bases.as_chunks::<$n>();
                     let bases: &[[$type; $n]; GROUPS] = bases
                         .first_chunk()
@@ -83,8 +79,8 @@ mod avx2 {
         ($name:ident, $type:ty, $rows:literal, $n:literal, $register:ty, $write:ident) => {
             #[target_feature(enable = "avx2")]
             #[inline]
-            fn $name(out: &mut [$type; VALUES], lane: usize, first: usize, values: $register) {
-                let to: &mut [$type] = &mut out[lane * $rows + first..][..$n];
+            fn $name(out: &mut Slots<$type>, lane: usize, first: usize, values: $register) {
+                let to = &mut out[lane * $rows + first..][..$n];
                 // SAFETY: the slice holds the bytes of the register that are written, and the
                 // store takes any alignment.
                 unsafe { $write(to.as_mut_ptr().cast(), values) }
@@ -100,7 +96,7 @@ mod avx2 {
     /// register i then holds lane i in its low half and lane i + 8 in its high half.
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn store_u16(rows: [__m256i; 8], lane: usize, first: usize, out: &mut [u16; VALUES]) {
+    fn store_u16(rows: [__m256i; 8], lane: usize, first: usize, out: &mut Slots<u16>) {
         let [a, b, c, d, e, f, g, h] = rows;
         // Two rows at a time, then four, then eight: the numbers that go to one lane meet.
         let pairs = |x, y| [_mm256_unpacklo_epi16(x, y), _mm256_unpackhi_epi16(x, y)];
@@ -128,7 +124,7 @@ mod avx2 {
     /// Eight rows of 8 lanes.
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn store_u32(rows: [__m256i; 8], lane: usize, first: usize, out: &mut [u32; VALUES]) {
+    fn store_u32(rows: [__m256i; 8], lane: usize, first: usize, out: &mut Slots<u32>) {
         let [a, b, c, d, e, f, g, h] = rows;
         let pairs = |x, y| [_mm256_unpacklo_epi32(x, y), _mm256_unpackhi_epi32(x, y)];
         let fours = |x, y| [_mm256_unpacklo_epi64(x, y), _mm256_unpackhi_epi64(x, y)];
@@ -149,7 +145,7 @@ mod avx2 {
     /// Four rows of 4 lanes.
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn store_u64(rows: [__m256i; 4], lane: usize, first: usize, out: &mut [u64; VALUES]) {
+    fn store_u64(rows: [__m256i; 4], lane: usize, first: usize, out: &mut Slots<u64>) {
         let [a, b, c, d] = rows;
         // Register i holds lanes i and i + 2 of two rows.
         let ab = [_mm256_unpacklo_epi64(a, b), _mm256_unpackhi_epi64(a, b)];

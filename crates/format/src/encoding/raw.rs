@@ -79,7 +79,8 @@ impl Encoding for Raw {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::RAW)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::RAW)?;
             view.check_output(&out.data)?;
             let bytes = values(&view, batch, width_of(&view)?)?;
             read_fixed(&mut out.data, bytes, view.batch_offset(batch))?;
@@ -88,7 +89,8 @@ impl Encoding for Raw {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::RAW)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::RAW)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

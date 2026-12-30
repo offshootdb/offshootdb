@@ -87,15 +87,15 @@ pub fn encode(column: &ColumnVector, out: &mut Vec<u8>) -> Result<()> {
 }
 
 /// The frame of the column data of decimals, which has no shared part.
-fn view_of(data: &[u8]) -> Result<ColumnView<'_>> {
-    let view = ColumnView::parse_as(data, EncodingId::FRAME)?;
+fn read_view<'a>(view: &mut ColumnView<'a>, data: &'a [u8]) -> Result<()> {
+    view.read_as(data, EncodingId::FRAME)?;
     if view.class() != StorageClass::I128 {
         return Err(corrupt("a frame of reference of another class", 2));
     }
     if !view.shared().is_empty() {
         return Err(corrupt("a shared part in a frame of reference", 0));
     }
-    Ok(view)
+    Ok(())
 }
 
 /// The reference and the differences of one batch, its length checked.
@@ -126,7 +126,8 @@ fn sum(reference: i128, difference: u64, at: usize) -> Result<i128> {
 /// Fills `out` with one batch; on an error it is left empty.
 pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
     decode_or_clear(out, |out| {
-        let view = view_of(data)?;
+        let mut view = ColumnView::empty();
+        read_view(&mut view, data)?;
         view.check_output(&out.data)?;
         let (reference, packed) = parse(&view, batch)?;
         let rows = view.batch_rows(batch).len();
@@ -161,14 +162,17 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
 /// The reference, and what it is with the largest difference that the width or a patch allows. A null
 /// row holds 0, which is within every precision, so it does not count.
 pub fn bounds(data: &[u8], batch: usize) -> Option<(i128, i128)> {
-    let (reference, differences) = parse(&view_of(data).ok()?, batch).ok()?;
+    let mut view = ColumnView::empty();
+    read_view(&mut view, data).ok()?;
+    let (reference, differences) = parse(&view, batch).ok()?;
     let largest = differences.largest();
     Some((reference, reference.checked_add(largest.into())?))
 }
 
 /// The value of one row as `Decimal` or `Null`.
 pub fn decode_one(data: &[u8], row: u32) -> Result<Value> {
-    let view = view_of(data)?;
+    let mut view = ColumnView::empty();
+    read_view(&mut view, data)?;
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(Value::Null);

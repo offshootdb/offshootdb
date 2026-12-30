@@ -531,11 +531,8 @@ pub fn decode_or_clear(
     decode: impl FnOnce(&mut ColumnVector) -> Result<()>,
 ) -> Result<()> {
     out.clear();
-    let result = decode(out);
-    if result.is_err() {
-        out.clear();
-    }
-    result
+    // Every batch comes by here, so the result is not moved to be looked at.
+    decode(out).inspect_err(|_| out.clear())
 }
 
 /// A column type of a storage class, for a column that is only used inside this crate.
@@ -558,7 +555,8 @@ pub(super) fn type_of(class: StorageClass) -> ColumnType {
 
 /// One value of an encoding that cannot give one alone, for `decode_one`: its batch is decoded.
 pub(super) fn one_of_batch(encoding: &dyn Encoding, data: &[u8], row: u32) -> Result<Value> {
-    let view = ColumnView::parse_as(data, encoding.id())?;
+    let mut view = ColumnView::empty();
+    view.read_as(data, encoding.id())?;
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(Value::Null);
@@ -594,10 +592,35 @@ pub struct ColumnView<'a> {
 }
 
 impl<'a> ColumnView<'a> {
+    /// A view of no column, to be read into.
+    ///
+    /// Every batch of every column reads one. A view that comes back in a `Result` is copied where it
+    /// is used, in other pieces than it was written in, and a processor waits for each such piece. That
+    /// took longer than all the checks. So a decoder has the view on its own stack from the start.
+    pub(crate) const fn empty() -> ColumnView<'a> {
+        ColumnView {
+            encoding: EncodingId(0),
+            class: StorageClass::Bit,
+            rows: 0,
+            nulls: 0,
+            data: &[],
+            validity: &[],
+            shared: &[],
+            offsets: &[],
+        }
+    }
+
     /// Checks the frame of `data`, which is one column data and nothing else. An unknown
     /// encoding or flag is `NotSupported`; every other impossible value is `Corrupt`, with its
     /// offset in `data`.
     pub fn parse(data: &'a [u8]) -> Result<ColumnView<'a>> {
+        let mut view = ColumnView::empty();
+        view.read(data)?;
+        Ok(view)
+    }
+
+    /// [`ColumnView::parse`] into this view, which is of no use when it fails.
+    pub(crate) fn read(&mut self, data: &'a [u8]) -> Result<()> {
         let short = || corrupt("column data that ends inside its frame", data.len() as u64);
         let prelude: &[u8; PRELUDE_BYTES] = data.first_chunk().ok_or_else(short)?;
         let encoding = EncodingId(u16_at(prelude, 0).ok_or_else(short)?);
@@ -642,7 +665,7 @@ impl<'a> ColumnView<'a> {
         let shared_end = shared_start.checked_add(shared_len).ok_or_else(short)?;
         let shared = data.get(shared_start..shared_end).ok_or_else(short)?;
 
-        let view = ColumnView {
+        *self = ColumnView {
             encoding,
             class,
             rows,
@@ -653,7 +676,7 @@ impl<'a> ColumnView<'a> {
             offsets,
         };
         let mut end = round8(shared_end);
-        if view.offset(0) != end {
+        if self.offset(0) != end {
             return Err(corrupt(
                 "a first batch that does not follow the shared part",
                 table as u64,
@@ -674,25 +697,32 @@ impl<'a> ColumnView<'a> {
                 (table + 4 * batch) as u64,
             ));
         }
-        end = view.offset(batches);
+        end = self.offset(batches);
         if end != data.len() {
             return Err(corrupt(
                 "a column that does not end with its last batch",
                 (table + 4 * batches) as u64,
             ));
         }
-        Ok(view)
+        Ok(())
     }
 
     /// [`ColumnView::parse`] for the decoder of one encoding: column data of another is
     /// `Corrupt`.
-    #[inline]
     pub fn parse_as(data: &'a [u8], encoding: EncodingId) -> Result<ColumnView<'a>> {
-        let view = ColumnView::parse(data)?;
-        if view.encoding != encoding {
+        let mut view = ColumnView::empty();
+        view.read_as(data, encoding)?;
+        Ok(view)
+    }
+
+    /// [`ColumnView::parse_as`] into this view, which is of no use when it fails.
+    #[inline]
+    pub(crate) fn read_as(&mut self, data: &'a [u8], encoding: EncodingId) -> Result<()> {
+        self.read(data)?;
+        if self.encoding != encoding {
             return Err(corrupt("column data of another encoding", 0));
         }
-        Ok(view)
+        Ok(())
     }
 
     /// The offset at `index` of the table, which `parse` has checked to hold `batches + 1`.

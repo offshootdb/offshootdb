@@ -44,13 +44,14 @@ macro_rules! lane {
     ($module:ident, $type:ty, $($width:literal)*) => {
         pub(super) mod $module {
             use super::VALUES;
+            use crate::unpack::Slots;
 
             /// `T`, the bits of a lane.
             const BITS: usize = <$type>::BITS as usize;
             /// `S`, the lanes of a batch.
             const LANES: usize = VALUES / BITS;
 
-            type Unpack = fn($type, &[u8], &mut [$type; VALUES]);
+            type Unpack = fn($type, &[u8], &mut Slots<$type>);
             /// One function for each width.
             const WIDTHS: [Unpack; BITS + 1] = [$(unpack::<$width>),*];
 
@@ -59,12 +60,12 @@ macro_rules! lane {
                 width: u8,
                 reference: $type,
                 packed: &[u8],
-                out: &mut [$type; VALUES],
+                out: &mut Slots<$type>,
             ) {
                 WIDTHS[usize::from(width)](reference, packed, out);
             }
 
-            fn unpack<const W: usize>(reference: $type, packed: &[u8], out: &mut [$type; VALUES]) {
+            fn unpack<const W: usize>(reference: $type, packed: &[u8], out: &mut Slots<$type>) {
                 body::<W>(reference, packed, out);
             }
 
@@ -74,10 +75,12 @@ macro_rules! lane {
             pub(in crate::unpack) fn body<const W: usize>(
                 reference: $type,
                 packed: &[u8],
-                out: &mut [$type; VALUES],
+                out: &mut Slots<$type>,
             ) {
                 if W == 0 {
-                    out.fill(reference);
+                    for slot in out {
+                        slot.write(reference);
+                    }
                     return;
                 }
                 // Word k of all the lanes is one run of 128 bytes.
@@ -89,7 +92,7 @@ macro_rules! lane {
                     // A number is a whole word, and number i is word i.
                     let (numbers, _) = words.as_flattened().as_chunks();
                     for (slot, &number) in out.iter_mut().zip(numbers) {
-                        *slot = reference.wrapping_add(<$type>::from_le_bytes(number));
+                        slot.write(reference.wrapping_add(<$type>::from_le_bytes(number)));
                     }
                     return;
                 }
@@ -101,7 +104,7 @@ macro_rules! lane {
             fn row<const W: usize, const R: usize>(
                 reference: $type,
                 words: &[[u8; 128]; W],
-                out: &mut [$type; VALUES],
+                out: &mut Slots<$type>,
             ) {
                 if R >= BITS {
                     return;
@@ -118,24 +121,25 @@ macro_rules! lane {
                         // Both processors shift a pair of 64-bit words in one instruction, and
                         // the compiler then does 64-bit lanes one at a time. In two passes it
                         // keeps them in wide registers.
-                        for (slot, &low) in slots.iter_mut().zip(low) {
-                            *slot = <$type>::from_le_bytes(low) >> shift;
+                        let mut lower = [0; LANES];
+                        for (lower, &low) in lower.iter_mut().zip(low) {
+                            *lower = <$type>::from_le_bytes(low) >> shift;
                         }
-                        for (slot, &high) in slots.iter_mut().zip(high) {
-                            let x = *slot | (<$type>::from_le_bytes(high) << (BITS - shift));
-                            *slot = reference.wrapping_add(x & mask);
+                        for ((slot, &lower), &high) in slots.iter_mut().zip(&lower).zip(high) {
+                            let x = lower | (<$type>::from_le_bytes(high) << (BITS - shift));
+                            slot.write(reference.wrapping_add(x & mask));
                         }
                     } else {
                         for ((slot, &low), &high) in slots.iter_mut().zip(low).zip(high) {
                             let x = (<$type>::from_le_bytes(low) >> shift)
                                 | (<$type>::from_le_bytes(high) << (BITS - shift));
-                            *slot = reference.wrapping_add(x & mask);
+                            slot.write(reference.wrapping_add(x & mask));
                         }
                     }
                 } else {
                     for (slot, &low) in slots.iter_mut().zip(low) {
                         let x = <$type>::from_le_bytes(low) >> shift;
-                        *slot = reference.wrapping_add(x & mask);
+                        slot.write(reference.wrapping_add(x & mask));
                     }
                 }
             }

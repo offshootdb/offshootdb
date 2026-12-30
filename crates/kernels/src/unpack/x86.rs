@@ -47,10 +47,10 @@ mod avx2 {
     macro_rules! lane {
         ($module:ident, $type:ty, $($width:literal)*) => {
             pub(super) mod $module {
-                use crate::unpack::VALUES;
+                use crate::unpack::Slots;
                 use crate::unpack::scalar::$module::body;
 
-                type Unpack = unsafe fn($type, &[u8], &mut [$type; VALUES]);
+                type Unpack = unsafe fn($type, &[u8], &mut Slots<$type>);
                 /// One function for each width.
                 const WIDTHS: [Unpack; <$type>::BITS as usize + 1] = [$(unpack::<$width>),*];
 
@@ -58,7 +58,7 @@ mod avx2 {
                 fn unpack<const W: usize>(
                     reference: $type,
                     packed: &[u8],
-                    out: &mut [$type; VALUES],
+                    out: &mut Slots<$type>,
                 ) {
                     body::<W>(reference, packed, out);
                 }
@@ -68,7 +68,7 @@ mod avx2 {
                     width: u8,
                     reference: $type,
                     packed: &[u8],
-                    out: &mut [$type; VALUES],
+                    out: &mut Slots<$type>,
                 ) {
                     let unpack = WIDTHS[usize::from(width)];
                     // SAFETY: `table` hands this function out only where it saw AVX2.
@@ -97,15 +97,15 @@ mod avx512 {
             $($width:literal)*
         ) => {
             pub(super) mod $module {
-                use crate::unpack::VALUES;
                 use crate::unpack::scalar::$module::body;
                 use crate::unpack::scalar::each_row;
+                use crate::unpack::{Slots, VALUES};
                 use std::arch::x86_64::*;
 
                 /// `T`, the bits of a lane.
                 const BITS: usize = <$type>::BITS as usize;
 
-                type Unpack = unsafe fn($type, &[u8], &mut [$type; VALUES]);
+                type Unpack = unsafe fn($type, &[u8], &mut Slots<$type>);
                 /// One function for each width.
                 const WIDTHS: [Unpack; BITS + 1] = [$(unpack::<$width>),*];
 
@@ -113,7 +113,7 @@ mod avx512 {
                 fn unpack<const W: usize>(
                     reference: $type,
                     packed: &[u8],
-                    out: &mut [$type; VALUES],
+                    out: &mut Slots<$type>,
                 ) {
                     if W == 0 || W == BITS {
                         return body::<W>(reference, packed, out);
@@ -132,7 +132,7 @@ mod avx512 {
                 fn row<const W: usize, const R: usize>(
                     reference: __m512i,
                     words: &[[u8; 128]; W],
-                    out: &mut [$type; VALUES],
+                    out: &mut Slots<$type>,
                 ) {
                     if R >= BITS {
                         return;
@@ -173,7 +173,7 @@ mod avx512 {
                     width: u8,
                     reference: $type,
                     packed: &[u8],
-                    out: &mut [$type; VALUES],
+                    out: &mut Slots<$type>,
                 ) {
                     let unpack = WIDTHS[usize::from(width)];
                     // SAFETY: `table_512` hands this function out only where it saw all three.
