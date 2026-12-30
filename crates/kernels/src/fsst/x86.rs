@@ -13,6 +13,9 @@
 //! An escape is a symbol of no bytes, and the byte behind it is taken as it is. A zero byte marks a
 //! gap here, so a table with a zero byte in a symbol, and an escaped zero, go to `word.rs`. Text
 //! has none.
+//!
+//! The other version is for processors without that. It joins two codes in a register and stores them
+//! at once, so it stores half as often as `word.rs`.
 
 use super::Table;
 
@@ -33,6 +36,125 @@ pub(super) fn table() -> Option<Table> {
         });
     }
     None
+}
+
+/// `None` on a machine without SSSE3, which every processor with AVX has.
+pub(super) fn pairs() -> Option<Table> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("ssse3") {
+        return Some(Table {
+            name: "pairs",
+            expand: ssse3::expand,
+        });
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+mod ssse3 {
+    #![allow(unsafe_code)]
+
+    use super::super::{MAX_SYMBOL_BYTES, Symbols, word};
+    use std::arch::x86_64::*;
+
+    /// The codes that are read together.
+    const GROUP: usize = 8;
+
+    /// Shuffles that close the gap between two symbols, each in one half of a register, by the length
+    /// of the first: its bytes, then all of the second, then zeros.
+    static CLOSE: [[u8; 16]; MAX_SYMBOL_BYTES + 1] = {
+        const ZERO: u8 = 0x80;
+        let mut close = [[ZERO; 16]; MAX_SYMBOL_BYTES + 1];
+        let mut len = 0;
+        while len <= MAX_SYMBOL_BYTES {
+            let mut at = 0;
+            while at < len + MAX_SYMBOL_BYTES {
+                close[len][at] = if at < len { at } else { 8 + at - len } as u8;
+                at += 1;
+            }
+            len += 1;
+        }
+        close
+    };
+
+    pub(super) fn expand(
+        symbols: &Symbols,
+        codes: &[u8],
+        lengths: &[u32],
+        most: usize,
+        bytes: &mut Vec<u8>,
+        ends: &mut Vec<u32>,
+    ) -> bool {
+        let loops = word::Loops {
+            each: simple::<true>,
+            groups: simple::<false>,
+        };
+        // SAFETY: `pairs` hands this function out only where it saw SSSE3, and `simple` needs
+        // nothing else that `word::Simple` does not say.
+        unsafe { word::expand_by(loops, (symbols, codes, lengths), most, bytes, ends) }
+    }
+
+    /// [`word::Simple`] for two codes at a time. `EACH` notes the place of every code, else only the
+    /// first of a group has its place noted.
+    ///
+    /// # Safety
+    /// As [`word::Simple`] says, on a machine with SSSE3.
+    #[target_feature(enable = "ssse3")]
+    unsafe fn simple<const EACH: bool>(
+        symbols: &Symbols,
+        chunk: &[u8],
+        to: *mut u8,
+        mut at: usize,
+        places: &mut word::Places,
+    ) -> usize {
+        // Every code here has a symbol, so its length is at most 8.
+        let len = |code: usize| usize::from(symbols.lens.get(code).copied().unwrap_or(0));
+        let (groups, rest) = chunk.as_chunks::<GROUP>();
+        let (whole, others) = places.split_at_mut(GROUP * groups.len());
+        for (group, places) in groups.iter().zip(whole.as_chunks_mut::<GROUP>().0) {
+            if let (false, [first, ..]) = (EACH, &mut *places) {
+                *first = at as u32;
+            }
+            // One load for the eight codes.
+            let mut codes = u64::from_le_bytes(*group);
+            for places in places.as_chunks_mut::<2>().0 {
+                let (first, second) = ((codes & 0xFF) as usize, (codes >> 8 & 0xFF) as usize);
+                codes >>= 16;
+                let next = at.wrapping_add(len(first));
+                // SAFETY: a byte is a place of the 512 words. The lengths of codes below `dense` are
+                // at most 8, so `CLOSE` has a row for them, and what the codes in front of these two
+                // wrote leaves the 16 bytes at `at` among those that the caller vouches for. No load or
+                // store here needs an alignment.
+                unsafe {
+                    let words = symbols.words.as_ptr();
+                    let low = _mm_castsi128_pd(_mm_loadl_epi64(words.add(first).cast()));
+                    let both = _mm_castpd_si128(_mm_loadh_pd(low, words.add(second).cast()));
+                    let close = CLOSE.get_unchecked(len(first)).as_ptr();
+                    let joined = _mm_shuffle_epi8(both, _mm_loadu_si128(close.cast()));
+                    _mm_storeu_si128(to.add(at).cast(), joined);
+                }
+                if EACH {
+                    // Both in one store, the first one in the lower half.
+                    let starts = at as u64 & 0xFFFF_FFFF | (next as u64) << 32;
+                    // SAFETY: the two places take the 8 bytes, and the store takes any alignment.
+                    unsafe { places.as_mut_ptr().cast::<u64>().write_unaligned(starts) };
+                }
+                at = next.wrapping_add(len(second));
+            }
+        }
+        let mut others = others.iter_mut();
+        for (&code, place) in rest.iter().zip(&mut others) {
+            *place = at as u32;
+            let word = symbols.words.get(usize::from(code)).copied().unwrap_or(0);
+            // SAFETY: as above, for the 8 bytes of one code.
+            unsafe { to.add(at).cast::<u64>().write_unaligned(word) };
+            at = at.wrapping_add(len(usize::from(code)));
+        }
+        if let Some(end) = others.next() {
+            *end = at as u32;
+        }
+        at
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -324,16 +324,21 @@ impl<'a> Ends<'a> {
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    [Some(scalar::table()), Some(word::table()), x86::table()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        Some(scalar::table()),
+        Some(word::table()),
+        x86::pairs(),
+        x86::table(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
     ACTIVE.get_or_init(|| {
-        let wide = x86::table().unwrap_or_else(word::table);
+        let wide = x86::table().or_else(x86::pairs).unwrap_or_else(word::table);
         level::choose(scalar::table(), Some(wide))
     })
 }
