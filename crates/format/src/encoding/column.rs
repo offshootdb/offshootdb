@@ -445,6 +445,11 @@ fn zero_nulls<T: Copy + Default>(values: &mut [T], width: usize, validity: &Bitm
     // Few rows are null, so only they are visited.
     let words = values.chunks_mut(width * 64).zip(validity.words());
     for (values, &present) in words {
+        if present == 0 {
+            // Nulls often come many together. The bits behind the last row are zero too.
+            values.fill(T::default());
+            continue;
+        }
         let mut absent = !present;
         while absent != 0 {
             let row = absent.trailing_zeros() as usize;
@@ -740,7 +745,7 @@ impl<'a> ColumnView<'a> {
     }
 
     /// The validity of the rows of one batch, `None` when none of them is null.
-    fn batch_validity(&self, batch: usize) -> Result<Option<Bitmap>> {
+    pub(super) fn batch_validity(&self, batch: usize) -> Result<Option<Bitmap>> {
         if self.nulls == 0 {
             return Ok(None);
         }
@@ -859,19 +864,22 @@ impl<'a> ColumnView<'a> {
 
 /// The unused bits of the last word are zero, and the zero bits among the rows are the nulls.
 fn check_validity(validity: &[u8], rows: usize, nulls: usize) -> Result<()> {
-    let mut present = 0;
-    for (index, &word) in validity.as_chunks().0.iter().enumerate() {
-        let word = u64::from_le_bytes(word);
-        let used = rows.saturating_sub(64 * index).min(64);
-        if used < 64 && word >> used != 0 {
-            return Err(corrupt(
-                "validity bits past the last row",
-                (PRELUDE_BYTES + 8 * index) as u64,
-            ));
-        }
-        present += word.count_ones() as usize;
+    let (words, _) = validity.as_chunks();
+    // Every batch of the block comes here with all its rows, so the words are counted without a
+    // branch, which wide loops do. Only the last one can have bits past the rows.
+    let present: u64 = words
+        .iter()
+        .map(|&word| u64::from(u64::from_le_bytes(word).count_ones()))
+        .sum();
+    let used = rows % 64;
+    let last = words.last().map_or(0, |&word| u64::from_le_bytes(word));
+    if used > 0 && last >> used != 0 {
+        return Err(corrupt(
+            "validity bits past the last row",
+            (PRELUDE_BYTES + 8 * (words.len() - 1)) as u64,
+        ));
     }
-    if rows - present != nulls {
+    if rows as u64 != present + nulls as u64 {
         return Err(corrupt(
             "a validity that does not match the null count",
             PRELUDE_BYTES as u64,

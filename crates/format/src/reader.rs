@@ -262,6 +262,34 @@ impl Column<'_> {
     }
 }
 
+/// Whether a column holds values of this type, so that a batch of them can go into it. To compare it
+/// with a new column of the type would take memory for every batch of text.
+fn is_column_of(data: &ColumnData, ty: ColumnType) -> bool {
+    use ColumnType as T;
+    match data {
+        ColumnData::Bool(_) => ty == T::Bool,
+        ColumnData::I16(_) => ty == T::I16,
+        ColumnData::I32(_) => ty == T::I32,
+        ColumnData::I64(_) => ty == T::I64,
+        ColumnData::F32(_) => ty == T::F32,
+        ColumnData::F64(_) => ty == T::F64,
+        ColumnData::Decimal(_) => matches!(ty, T::Decimal { .. }),
+        ColumnData::Numeric(_) => ty == T::Numeric,
+        ColumnData::Date(_) => ty == T::Date,
+        ColumnData::Time(_) => ty == T::Time,
+        ColumnData::Timestamp(_) => ty == T::Timestamp,
+        ColumnData::TimestampTz(_) => ty == T::TimestampTz,
+        ColumnData::Interval(_) => ty == T::Interval,
+        ColumnData::Uuid(_) => ty == T::Uuid,
+        ColumnData::Text(_) => ty == T::Text,
+        ColumnData::Bytes(_) => ty == T::Bytes,
+        ColumnData::Json(_) => ty == T::Json,
+        ColumnData::Vector { dims, .. } => ty == T::Vector { dims: *dims },
+        ColumnData::HalfVector { dims, .. } => ty == T::HalfVector { dims: *dims },
+        ColumnData::BitVector { bits, .. } => ty == T::BitVector { bits: *bits },
+    }
+}
+
 /// Whether every number is less than `limit` away from zero.
 fn all_below(numbers: &[i128], limit: u128) -> bool {
     let Some(most) = i64::try_from(limit).ok().filter(|&limit| limit > 0) else {
@@ -555,9 +583,8 @@ impl<'a> BlockReader<'a> {
         let place = self.place(column)?;
         self.check_batch(batch)?;
         let column = self.column(place)?;
-        let empty = ColumnVector::new(column.desc.ty);
-        if *out != empty {
-            *out = empty;
+        if !is_column_of(&out.data, column.desc.ty) {
+            *out = ColumnVector::new(column.desc.ty);
         }
         let result = self
             .decode_with_long_values(&column, batch, out)

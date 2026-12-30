@@ -14,7 +14,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_bytes_mut, batch_ranges, column_len,
     decode_or_clear, fill_nulls, read_fixed, storage_value, value_bytes,
 };
-use base::{ColumnData, ColumnVector, Error, Result, Value, VarBytes};
+use base::{Bitmap, ColumnData, ColumnVector, Error, Result, Value, VarBytes};
 use std::ops::Range;
 
 /// The bytes of copies of a value of fixed width that go into a column at once.
@@ -48,6 +48,8 @@ fn fits(
 ) -> bool {
     let bytes = match class.stored_width() {
         Some(width) => rows.len().saturating_mul(width),
+        // Even with a value in every row, so that no row needs a look.
+        None if rows.len().saturating_mul(value_len) <= MAX_BATCH_BYTES => return true,
         None => rows
             .filter(|&row| present(row))
             .count()
@@ -99,25 +101,27 @@ fn push_copies(data: &mut ColumnData, value: &[u8], count: usize, at: usize) -> 
     Ok(())
 }
 
-/// Appends the value once for each of these rows, and an empty one for each that is null. `values`
-/// is empty, and [`fits`] has seen that they are at most 8 MiB together.
-fn push_texts(values: &mut VarBytes, value: &[u8], view: &ColumnView<'_>, rows: Range<usize>) {
+/// Appends the value once for each of `rows` rows, and an empty one for each that is null. `values` is
+/// empty, and [`fits`] has seen that they are at most 8 MiB together.
+fn push_texts(values: &mut VarBytes, value: &[u8], present: Option<&Bitmap>, rows: usize) {
     let len = value.len() as u32;
-    let mut end = 0;
-    if len > 0 && view.nulls() == 0 {
-        values
-            .offsets
-            .extend((1..=rows.len() as u32).map(|row| row * len));
-        end = rows.len() as u32 * len;
-    } else if len > 0 {
-        values.offsets.extend(rows.map(|row| {
-            end += if view.is_null(row) { 0 } else { len };
-            end
-        }));
-    } else {
-        values.offsets.resize(1 + rows.len(), 0);
+    let copies = present.map_or(rows, Bitmap::count_present);
+    if len == 0 || copies == 0 {
+        values.offsets.resize(1 + rows, 0);
+        return;
     }
-    let copies = end.checked_div(len).unwrap_or(0) as usize;
+    match present {
+        Some(present) if copies < rows => {
+            let mut end = 0;
+            values.offsets.extend((0..rows).map(|row| {
+                end += len * u32::from(present.get(row));
+                end
+            }));
+        }
+        _ => values
+            .offsets
+            .extend((1..=rows as u32).map(|row| row * len)),
+    }
     match *value {
         [byte] => values.bytes.resize(copies, byte),
         _ => values
@@ -186,7 +190,13 @@ impl Encoding for Constant {
                 }
                 None => {
                     let values = as_bytes_mut(&mut out.data)?;
-                    push_texts(values, value.unwrap_or_default(), &view, rows);
+                    let present = view.batch_validity(batch)?;
+                    push_texts(
+                        values,
+                        value.unwrap_or_default(),
+                        present.as_ref(),
+                        rows.len(),
+                    );
                 }
             }
             view.finish_batch(batch, out)
