@@ -1,38 +1,40 @@
 # Where we stand
 
-Phase 1 is almost built. Gate 1 is what blocks the rest: two of its rules are not safe yet. Hot decoding has to be 3 times as fast as Parquet: with M03-S15 every dataset is over it on the x86_64 processors tried that have AVX-512, but for `nyc-yellow-taxi` on Intel Ice Lake, and `orders` has little margin. One row from a hot block takes too long on Intel. The three slices left in this phase are yours and need the rented server, so no window starts until both rules are met in a rehearsal.
+Phase 1 is almost built. Gate 1 is what blocks the rest, and one of its rules is still missed for one dataset: hot decoding has to be 3 times as fast as Parquet, and `nyc-yellow-taxi` reached 2.78 on the server that the plan names, at the gate's own scale (30 December 2026). The other five datasets are over 3, `orders` with little margin. One row from a hot block, the other rule in doubt, is met there for every dataset. The three slices left in this phase are yours and need the rented server again, so no window starts until decoding is met in a rehearsal.
 
 ## Being worked on
 
-- **A short test on the server that the plan names first** is written and tried in the Linux VM. It waits for you to rent the server for about two hours.
+- **Decoding of `nyc-yellow-taxi`.** The short server test found two causes. The compiler reads dictionaries with the gather instruction of the processor, which Intel's fix for the Downfall flaw made slow on this one. And a text column that has one value, or none, in a block is written row by row. Both have a fix that was tried on the server and is not on `main` yet.
 
 ## What comes next
 
-1. **The short server test.** Rent a Vultr `vbm-8c-132gb-v2` (Intel E-2388G, 0.479 dollars an hour on 29 December 2026), start `server-test/run.sh`, and delete the server when it says FINISHED. It times decoding and single rows with the code of gate 1, at a small scale and at the gate's, and shows what takes the time. It counts for no gate. The next two points depend on what it says.
-2. **`nyc-yellow-taxi` on Ice Lake,** at 2.75. The first server the plan names has an Intel E-2388G, a Rocket Lake, whose core comes from Ice Lake. It has not been tried, so this is the best guess of what the gate would show there.
-3. **One row from a hot block.** Its slowest 1% took 24 to 36 microseconds on Intel, over the limit of 20. The faster checksum brought Zen 4 from 20 to 22 down to 18 to 20, and Intel Granite Rapids to 24 to 26. The machines were shared, which makes this worse than it is, so it needs a machine of its own to be known.
-4. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
-5. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
-6. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
+1. **Get `nyc-yellow-taxi` over 3, and `orders` clear of it,** with the two fixes and what else the profiles of the server show.
+2. **Try it on x86_64 machines of GitHub,** then once more on the server before window 1.
+3. **Ready to rent.** On the final commit: a new rehearsal, the workflow `lab-setup`, and the planted faults that are still open (the quiet check, a changed byte in a fetched result, one night of the long run).
+4. **Your reading, before any number counts:** `docs/decisions/M04-S4.md`, and the limits in `crates/bench/src/gate1/verdict.rs` beside spec section 9. The five files in `lab/rivals/` are done: you read them on 28 December 2026, as `63aa8e3` left them, and found them correct. If one of them changes, it has to be read again. For each rival you still need one published result on similar hardware, with its link. The signature itself comes in window 1, after the baseline (M02-S7).
+5. **Window 1:** M02-S1, M02-S7 and M04-S6 on one server.
 
 ## Decisions that wait for you
 
+- **How Parquet is built for the gate.** The gate builds everything with `target-cpu=native`, and on the Intel E-2388G this makes Parquet use the slow gather instruction too. Built without it, Parquet decodes `nyc-yellow-taxi` 18% faster and we 12% faster, so we would be at 2.64 times. Holding ourselves to the faster Parquet makes the gate harder and its result easier to defend.
 - **Block size of cold blocks:** 64 KB now. 128 KB makes every cold table smaller and gives `oasst1` a margin against RocksDB, but a cold read fetches twice as much (spec section 13).
 - **Two texts to correct:** the table of spec 6.5 says "Same" for numbers in cold blocks, and contracts B3 lists the encoding ids up to 14. M03-S13 added 15 to 17.
 - **BranchBench:** ask its authors for permission. M17-S4 cannot start without a yes.
 
 ## Gate 1 in rehearsal
 
-These numbers count for no gate. Decoding is an estimate of 29 December 2026 with M03-S15, from one run on a shared x86_64 machine (Intel Xeon 6975P-C) at a scale of 100. Sizes are at a scale of 1,000 (`oasst1`: all of its rows), measured on 26 December at `7a6cec8`. At a scale of 100, M03-S15 left cold `chat`, `oasst1` and `toolcalls` as they were and made `orders` 2.4% smaller.
+These numbers count for no gate. Decoding and single rows are from 30 December 2026, one run at commit `ceed2a8` on a rented server of its own, the one the plan names first (Vultr `vbm-8c-132gb-v2`, Intel E-2388G), at a scale of 1,000 or with all rows of the real data. Sizes are at the same scale (`oasst1`: all of its rows), measured on 26 December at `7a6cec8`. At a scale of 100, M03-S15 left cold `chat`, `oasst1` and `toolcalls` as they were and made `orders` 2.4% smaller.
 
 | Dataset | Decoding, times Parquet (at least 3) | Cold size to Parquet (at most 1.15) | Cold size to RocksDB (below 1) |
 |---|---|---|---|
-| events | 3.22 | 0.899 | 0.619 |
-| nyc-yellow-taxi | 3.38 | 1.067 | 0.598 |
-| chat | 3.48 | 1.096 | 0.955 |
-| oasst1 | 3.29 | 1.051 | 0.9999 |
-| toolcalls | 3.27 | 1.052 | 0.974 |
-| orders | 3.09 | 1.125 | 0.783 |
+| events | 3.40 | 0.899 | 0.619 |
+| nyc-yellow-taxi | 2.78 | 1.067 | 0.598 |
+| chat | 3.92 | 1.096 | 0.955 |
+| oasst1 | 3.65 | 1.051 | 0.9999 |
+| toolcalls | 3.39 | 1.052 | 0.974 |
+| orders | 3.05 | 1.125 | 0.783 |
+
+At a scale of 100 the same server gave 3.77, 3.16, 4.14, 3.58, 3.43 and 3.13 times, so the scale matters: `nyc-yellow-taxi` loses 12% at full size.
 
 The processor matters much. Decoding, times Parquet, on each that was tried, before M03-S15:
 
@@ -58,7 +60,7 @@ With M03-S15, measured on 28 and 29 December. The first five lines are without i
 | Ice Lake, checksum | 3.07 | 2.74 | 4.36 | 3.71 | 3.47 | 3.52 |
 | Zen 4, checksum | 3.69 | 3.38 | 4.43 | 3.76 | 3.50 | 3.07 |
 
-The fourth rule, one row from a hot block in under 20 microseconds at p99, is not met on Intel: 11 to 17 on the Mac, 14 to 21 on Zen 5, 18 to 20 on Zen 4 with the new checksum, 24 to 28 on Zen 3 and 24 to 36 on Intel. All but the Mac were shared.
+The fourth rule, one row from a hot block in under 20 microseconds at p99, is met on the rented server: 13.7 for `events`, 12.7 for `nyc-yellow-taxi`, 14.1 for `chat`, 14.6 for `oasst1`, 14.8 for `toolcalls`, 11.7 for `orders`. It is 15 to 20 with the turbo of the processor off. Memory in pages of 2 MB changes nothing. The shared machines gave more: 14 to 21 on Zen 5, 18 to 20 on Zen 4 with the new checksum, 24 to 28 on Zen 3 and 24 to 36 on Intel.
 
 ## What changed since the plan was written
 
