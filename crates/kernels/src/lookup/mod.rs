@@ -109,13 +109,17 @@ pub fn append<const W: usize, T: Number<W>>(
 pub fn versions() -> Vec<Table> {
     let mut versions = vec![scalar::table()];
     versions.extend(x86::loads());
+    versions.extend(x86::permutations_256());
     versions.extend(x86::permutations());
     versions
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), x86::permutations().or(x86::loads())))
+    ACTIVE.get_or_init(|| {
+        let wide = x86::permutations().or_else(x86::permutations_256);
+        level::choose(scalar::table(), wide.or_else(x86::loads))
+    })
 }
 
 #[cfg(test)]
