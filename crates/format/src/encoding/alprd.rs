@@ -222,6 +222,7 @@ struct Parsed<'a, L> {
     exceptions: Patches<'a>,
 }
 
+#[inline]
 fn parse<'a, L: Lane>(view: &ColumnView<'a>, batch: usize) -> Result<Parsed<'a, L>> {
     let bytes = view.batch(batch)?;
     let at = view.batch_offset(batch);

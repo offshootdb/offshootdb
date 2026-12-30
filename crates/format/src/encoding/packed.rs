@@ -188,6 +188,7 @@ impl<'a, L: Lane> Packed<'a, L> {
     /// Reads the packed batch at the start of `bytes`, which may go on behind it. It must have
     /// lanes of `L`, and a reference exactly when `with_reference`, else it is `Corrupt`. Errors
     /// count their offset from the start of the batch.
+    #[inline]
     pub fn parse(bytes: &'a [u8], with_reference: bool) -> Result<Packed<'a, L>> {
         let short = || corrupt("a packed batch past its end", bytes.len() as u64);
         let header: &[u8; HEADER] = bytes.first_chunk().ok_or_else(short)?;
@@ -258,6 +259,7 @@ impl<'a, L: Lane> Packed<'a, L> {
     }
 
     /// All 1,024 numbers.
+    #[inline]
     pub fn unpack(&self, out: &mut [L; SLOTS]) -> Result<()> {
         unpack::unpack(self.width, self.reference, self.words, out)?;
         for (position, value) in self.patches.iter() {

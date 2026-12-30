@@ -686,6 +686,7 @@ impl<'a> ColumnView<'a> {
 
     /// [`ColumnView::parse`] for the decoder of one encoding: column data of another is
     /// `Corrupt`.
+    #[inline]
     pub fn parse_as(data: &'a [u8], encoding: EncodingId) -> Result<ColumnView<'a>> {
         let view = ColumnView::parse(data)?;
         if view.encoding != encoding {

@@ -455,6 +455,7 @@ struct Parsed<'a, T: Float> {
     exceptions: Patches<'a>,
 }
 
+#[inline]
 fn parse<'a, T: Float>(view: &ColumnView<'a>, batch: usize) -> Result<Parsed<'a, T>> {
     let bytes = view.batch(batch)?;
     let at = view.batch_offset(batch);
@@ -487,6 +488,7 @@ fn parse<'a, T: Float>(view: &ColumnView<'a>, batch: usize) -> Result<Parsed<'a,
 }
 
 /// The frame of ALP column data, which has no shared part.
+#[inline]
 fn view_of(data: &[u8]) -> Result<ColumnView<'_>> {
     let view = ColumnView::parse_as(data, EncodingId::ALP)?;
     if view.shared().is_empty() {

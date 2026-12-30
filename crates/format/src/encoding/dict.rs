@@ -219,6 +219,7 @@ fn shared_size(id: EncodingId, entries: &ColumnVector) -> Option<usize> {
 }
 
 /// The column of the entries, checked, with its own bytes.
+#[inline]
 fn entries_of<'a>(view: &ColumnView<'a>) -> Result<(ColumnView<'a>, &'a [u8])> {
     let shared = view.shared();
     let at = shared_at(view);
@@ -249,6 +250,7 @@ enum Codes<'a> {
 }
 
 /// The packed codes of a batch, which are the whole batch.
+#[inline]
 fn codes_of<'a>(view: &ColumnView<'a>, batch: usize) -> Result<Packed<'a, u16>> {
     let bytes = view.batch(batch)?;
     let at = view.batch_offset(batch);
@@ -261,6 +263,7 @@ fn codes_of<'a>(view: &ColumnView<'a>, batch: usize) -> Result<Packed<'a, u16>> 
 
 /// The codes of a batch, into the first places of `codes`: packed in encoding 8, squeezed in
 /// encoding 16. A code past the entries can be among them.
+#[inline]
 pub(crate) fn read_codes(
     view: &ColumnView<'_>,
     batch: usize,

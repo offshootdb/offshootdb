@@ -72,6 +72,7 @@ pub struct Patches<'a> {
 impl<'a> Patches<'a> {
     /// Reads a list of `count` patches from the start of `bytes`, which may go on behind it.
     /// Errors count their offset from the start of the list.
+    #[inline]
     pub fn parse(bytes: &'a [u8], count: usize, value_bytes: usize) -> Result<Patches<'a>> {
         check_value_bytes(value_bytes)?;
         if count > POSITIONS {
