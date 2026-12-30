@@ -464,6 +464,24 @@ fn a_build_without_avx2_is_refused_on_a_processor_that_has_it() {
 }
 
 #[test]
+fn a_build_with_gather_is_refused_where_the_microcode_makes_it_slow() {
+    let native = "-C target-cpu=native";
+    let without = "-C target-cpu=native -C target-feature=+prefer-no-gather";
+    let refused = decode::check_gather("Mitigation: Microcode\n", native).unwrap_err();
+    let want = format!("set RUSTFLAGS=\"{without}\"");
+    assert_eq!(refused, Error::InvalidArgument(want));
+    // Fast gather, a processor without the flaw, and a system that is not Linux.
+    for (linux_says, flags) in [
+        ("Mitigation: Microcode\n", without),
+        ("Vulnerable: No microcode\n", native),
+        ("Not affected\n", native),
+        ("", native),
+    ] {
+        assert_eq!(decode::check_gather(linux_says, flags), Ok(()));
+    }
+}
+
+#[test]
 fn a_rival_may_cache_a_quarter_of_the_memory_and_at_least_1_gib() {
     let meminfo = |kib: u64| format!("MemTotal:       {kib} kB\nMemFree:  1 kB\n");
     assert_eq!(size::cache_bytes_of(&meminfo(64 << 20)), 16 << 30);
