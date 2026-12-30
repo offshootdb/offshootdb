@@ -1208,6 +1208,33 @@ mod tests {
         }
         let falls = parse(&|b| b[216..220].fill(0));
         assert!(matches!(falls, Error::Corrupt { .. }), "{falls}");
+        // The first offset that is wrong is the one that is named, however many follow it.
+        let named = |at: usize, value: u32| {
+            let rows = 20 * BATCH_ROWS;
+            let column = ColumnVector {
+                data: ColumnData::I16(vec![7; rows]),
+                validity: None,
+            };
+            let mut bytes = Vec::new();
+            let mut builder = ColumnBuilder::new(&mut bytes, EncodingId::RAW, &column).unwrap();
+            for _ in 0..builder.batches() {
+                builder.batch().extend([7, 0].repeat(BATCH_ROWS));
+            }
+            builder.finish().unwrap();
+            assert!(ColumnView::parse(&bytes).is_ok());
+            // Without nulls the offsets follow the prelude and the length of the shared part.
+            let entry = PRELUDE_BYTES + 4 + 4 * at;
+            bytes[entry..entry + 4].copy_from_slice(&value.to_le_bytes());
+            match ColumnView::parse(&bytes) {
+                Err(Error::Corrupt { offset, .. }) => (offset as usize - PRELUDE_BYTES - 4) / 4,
+                other => panic!("{other:?}"),
+            }
+        };
+        for at in 1..=20 {
+            assert_eq!(named(at, u32::MAX), at, "past the column");
+            assert_eq!(named(at, 8), at, "below the one before it");
+        }
+        assert_eq!(named(5, 6 * 2_048 + 200), 6, "above the one behind it");
         // Bits past the last row.
         let stray = parse(&|b| b[16 + 8 * 23 + 7] |= 0x80);
         assert!(matches!(stray, Error::Corrupt { .. }), "{stray}");

@@ -251,6 +251,37 @@ mod tests {
     }
 
     #[test]
+    fn a_text_comes_out_for_every_row_that_has_it() {
+        // Every row, none, and some, over more than one batch and a short one behind it.
+        let present: [fn(usize) -> bool; 4] = [|_| true, |_| false, |r| r % 3 == 0, |r| r == 1_500];
+        for text in ["", "N", "store and forward"] {
+            for present in present {
+                let row = |row| {
+                    if present(row) {
+                        Value::Text(text.into())
+                    } else {
+                        Value::Null
+                    }
+                };
+                let values: Vec<Value> = (0..2_100).map(row).collect();
+                let bytes = written(&column(ColumnType::Text, &values));
+                for (batch, wanted) in values.chunks(1_024).enumerate() {
+                    let mut out = column(ColumnType::Text, &[Value::Text("left over".into())]);
+                    Constant.decode_batch(&bytes, batch, &mut out).unwrap();
+                    // The same as values that are pushed one after the other.
+                    assert_eq!(out.data, column(ColumnType::Text, wanted).data);
+                    let nulls = |out: &ColumnVector| {
+                        (0..wanted.len())
+                            .map(|r| out.is_null(r))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(nulls(&out), nulls(&column(ColumnType::Text, wanted)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_value_is_stored_once() {
         let nulls = column(ColumnType::I32, &[Value::Null, Value::Null]);
         // shared_len 0, then the frame alone: two offsets of 32.

@@ -1,12 +1,13 @@
-//! Each number as its two halves, on any processor. No processor has numbers of 128 bits, so a compiler
-//! that is told to store one takes it out of the wide registers first. It stores two halves from them.
+//! Each number as its two halves. The compiler takes a number of 128 bits out of the wide registers to
+//! store it, one after the other. Two halves it stores from there, for as many rows as the registers of
+//! the build hold.
 
 use super::Table;
 use std::mem::MaybeUninit;
 
 pub(super) fn table() -> Table {
     Table {
-        name: "word",
+        name: "halves",
         append,
     }
 }

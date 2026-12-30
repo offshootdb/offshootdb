@@ -4,7 +4,7 @@
 //!
 //! `kernel_unpack` and `kernel_delta` count bytes of output, `kernel_filter` values compared and
 //! `kernel_keycmp` bytes compared, or pairs for the mixed one. `kernel_fsst` codes,
-//! `kernel_utf8` bytes.
+//! `kernel_utf8` bytes, and `kernel_lookup` and `kernel_widen` rows.
 
 use criterion::measurement::WallTime;
 use criterion::{
@@ -12,7 +12,7 @@ use criterion::{
 };
 use kernels::filter::{self, CmpOp, Comparable, WORDS};
 use kernels::unpack::{self, Lane, VALUES};
-use kernels::{delta, fsst, keycmp, utf8};
+use kernels::{delta, fsst, keycmp, lookup, utf8, widen};
 use std::hint::black_box;
 use std::time::Duration;
 use testkit::TestRng;
@@ -228,6 +228,48 @@ fn kernel_fsst(c: &mut Criterion) {
     group.finish();
 }
 
+/// Dictionaries that fit one, two and four registers of 512 bits, and one that fits none.
+fn kernel_lookup(c: &mut Criterion) {
+    let mut group = c.benchmark_group("kernel_lookup");
+    group.throughput(Throughput::Elements(VALUES as u64));
+    for entries in [6, 14, 30, 260] {
+        let mut rng = TestRng::new(SEED);
+        let words: Vec<[u8; 8]> = (0..entries).map(|_| rng.next_u64().to_le_bytes()).collect();
+        let codes: Vec<u16> = (0..VALUES).map(|_| rng.below(entries) as u16).collect();
+        for version in lookup::versions() {
+            group.bench_function(BenchmarkId::new(version.name(), entries), |b| {
+                let mut out: Vec<f64> = Vec::with_capacity(VALUES);
+                b.iter(|| {
+                    out.clear();
+                    version
+                        .append(black_box(&words), black_box(&codes), &mut out)
+                        .unwrap();
+                    black_box(&out);
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+fn kernel_widen(c: &mut Criterion) {
+    let mut group = c.benchmark_group("kernel_widen");
+    group.throughput(Throughput::Elements(VALUES as u64));
+    let mut rng = TestRng::new(SEED);
+    let differences: Vec<u64> = (0..VALUES).map(|_| rng.below(1 << 20)).collect();
+    for version in widen::versions() {
+        group.bench_function(version.name(), |b| {
+            let mut out = Vec::with_capacity(VALUES);
+            b.iter(|| {
+                out.clear();
+                version.append(black_box(-500), black_box(&differences), &mut out);
+                black_box(&out);
+            });
+        });
+    }
+    group.finish();
+}
+
 /// 32 KB of text: one letter in `every` has two or three bytes.
 fn kernel_utf8(c: &mut Criterion) {
     let mut group = c.benchmark_group("kernel_utf8");
@@ -261,6 +303,7 @@ criterion_group! {
     config = Criterion::default()
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(2));
-    targets = kernel_unpack, kernel_delta, kernel_filter, kernel_keycmp, kernel_fsst, kernel_utf8
+    targets = kernel_unpack, kernel_delta, kernel_filter, kernel_keycmp, kernel_fsst, kernel_utf8,
+        kernel_lookup, kernel_widen
 }
 criterion_main!(benches);

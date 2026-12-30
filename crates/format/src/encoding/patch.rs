@@ -166,6 +166,7 @@ fn little(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use testkit::{TestRng, for_each_seed};
 
     #[test]
     fn a_list_is_positions_padding_and_values() {
@@ -198,6 +199,49 @@ mod tests {
         let parsed = Patches::parse(&[], 0, 8).unwrap();
         assert!(parsed.is_empty());
         assert_eq!((parsed.encoded_len(), parsed.iter().count()), (0, 0));
+    }
+
+    /// The rule read one position after the other, as `docs/format.md` 6 says it.
+    fn wrong_one_by_one(positions: &[u16]) -> Option<usize> {
+        let mut before = None;
+        for (index, &position) in positions.iter().enumerate() {
+            if usize::from(position) >= POSITIONS || before.is_some_and(|b| b >= position) {
+                return Some(index);
+            }
+            before = Some(position);
+        }
+        None
+    }
+
+    #[test]
+    fn the_first_wrong_position_is_the_one_that_is_named() {
+        for_each_seed(200, |seed| {
+            let mut rng = TestRng::new(seed);
+            let len = rng.below(100) as usize;
+            let mut positions: Vec<u16> = (0..len).map(|_| rng.below(1_024) as u16).collect();
+            positions.sort_unstable();
+            positions.dedup();
+            // None wrong, then one or two: an equal or a lower one, and one past the last slot.
+            for _ in 0..3 {
+                let bytes: Vec<[u8; 2]> = positions.iter().map(|p| p.to_le_bytes()).collect();
+                assert_eq!(wrong_position(&bytes), wrong_one_by_one(&positions));
+                let at = rng.below(positions.len().max(1) as u64) as usize;
+                if let Some(position) = positions.get_mut(at) {
+                    *position = rng.below(1_100) as u16;
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn values_of_every_width_are_read_whole() {
+        for (width, value) in [(2, 0xFEDC), (4, 0xFEDC_BA98), (8, 0xFEDC_BA98_7654_3210)] {
+            let mut out = Vec::new();
+            write_patches(&[(3, value), (9, 1)], width, &mut out).unwrap();
+            let parsed = Patches::parse(&out, 2, width).unwrap();
+            assert_eq!(parsed.iter().collect::<Vec<_>>(), [(3, value), (9, 1)]);
+            assert_eq!(parsed.get(3), Some(value));
+        }
     }
 
     #[test]

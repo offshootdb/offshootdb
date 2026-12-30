@@ -1,7 +1,8 @@
 //! Adding a reference to differences of 64 bits, each sum as a number of 128: the decimals of a batch.
 
 mod scalar;
-mod word;
+#[cfg(target_arch = "x86_64")]
+mod x86;
 
 use crate::level;
 use std::sync::OnceLock;
@@ -37,12 +38,23 @@ pub fn append(reference: i64, differences: &[u64], out: &mut Vec<i128>) {
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    vec![scalar::table(), word::table()]
+    let mut versions = vec![scalar::table()];
+    versions.extend(wide());
+    versions
+}
+
+/// The version of this kind of processor. On aarch64 the plain loop is the faster one, as two halves
+/// leave its registers in one store anyway.
+fn wide() -> Option<Table> {
+    #[cfg(target_arch = "x86_64")]
+    return Some(x86::table());
+    #[cfg(not(target_arch = "x86_64"))]
+    None
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), Some(word::table())))
+    ACTIVE.get_or_init(|| level::choose(scalar::table(), wide()))
 }
 
 #[cfg(test)]

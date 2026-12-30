@@ -37,7 +37,7 @@ macro_rules! each_row {
             60 61 62 63)
     };
 }
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 pub(super) use each_row;
 
 macro_rules! lane {

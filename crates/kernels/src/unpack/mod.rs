@@ -156,15 +156,23 @@ fn check<L: Lane>(width: u8, len: usize) -> Result<()> {
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    [Some(scalar::table()), x86::table(), neon::table()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        Some(scalar::table()),
+        x86::table(),
+        x86::table_512(),
+        neon::table(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), x86::table().or_else(neon::table)))
+    ACTIVE.get_or_init(|| {
+        let wide = x86::table_512().or_else(x86::table).or_else(neon::table);
+        level::choose(scalar::table(), wide)
+    })
 }
 
 #[cfg(test)]
