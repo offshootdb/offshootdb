@@ -72,6 +72,7 @@ pub struct Patches<'a> {
 impl<'a> Patches<'a> {
     /// Reads a list of `count` patches from the start of `bytes`, which may go on behind it.
     /// Errors count their offset from the start of the list.
+    #[inline]
     pub fn parse(bytes: &'a [u8], count: usize, value_bytes: usize) -> Result<Patches<'a>> {
         check_value_bytes(value_bytes)?;
         if count > POSITIONS {
@@ -84,16 +85,11 @@ impl<'a> Patches<'a> {
             .ok_or_else(short)?;
         let positions = list.get(..2 * count).ok_or_else(short)?.as_chunks().0;
         let values = list.get(values_at..).ok_or_else(short)?;
-        let mut before = None;
-        for (index, &position) in positions.iter().enumerate() {
-            let position = u16::from_le_bytes(position);
-            if usize::from(position) >= POSITIONS || before.is_some_and(|b| b >= position) {
-                return Err(corrupt(
-                    "patch positions that do not rise or reach 1,024",
-                    2 * index as u64,
-                ));
-            }
-            before = Some(position);
+        if let Some(index) = wrong_position(positions) {
+            return Err(corrupt(
+                "patch positions that do not rise or reach 1,024",
+                2 * index as u64,
+            ));
         }
         Ok(Patches {
             positions,
@@ -138,17 +134,40 @@ impl<'a> Patches<'a> {
     }
 }
 
+/// The first position that is not above the one before it, or not under 1,024.
+fn wrong_position(positions: &[[u8; 2]]) -> Option<usize> {
+    let position = |bytes: &[u8; 2]| u16::from_le_bytes(*bytes);
+    let falls = |(before, after): (&[u8; 2], &[u8; 2])| position(before) >= position(after);
+    let pairs = || positions.iter().zip(positions.iter().skip(1));
+    // All of them without a branch, which wide loops do. As they rise, the last is the highest.
+    let wrong = pairs().fold(false, |wrong, pair| wrong | falls(pair));
+    let past = |bytes: &[u8; 2]| usize::from(position(bytes)) >= POSITIONS;
+    if !wrong && !positions.last().is_some_and(past) {
+        return None;
+    }
+    let fall = pairs().position(falls).map(|index| index + 1);
+    let past = positions.iter().position(past);
+    fall.into_iter().chain(past).min()
+}
+
 /// Up to eight little-endian bytes as a number.
 fn little(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .rev()
-        .fold(0, |number, &byte| number << 8 | u64::from(byte))
+    // The three widths that a patch can have, each in one load.
+    match *bytes {
+        [a, b] => u16::from_le_bytes([a, b]).into(),
+        [a, b, c, d] => u32::from_le_bytes([a, b, c, d]).into(),
+        [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+        _ => bytes
+            .iter()
+            .rev()
+            .fold(0, |number, &byte| number << 8 | u64::from(byte)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use testkit::{TestRng, for_each_seed};
 
     #[test]
     fn a_list_is_positions_padding_and_values() {
@@ -181,6 +200,49 @@ mod tests {
         let parsed = Patches::parse(&[], 0, 8).unwrap();
         assert!(parsed.is_empty());
         assert_eq!((parsed.encoded_len(), parsed.iter().count()), (0, 0));
+    }
+
+    /// The rule read one position after the other, as `docs/format.md` 6 says it.
+    fn wrong_one_by_one(positions: &[u16]) -> Option<usize> {
+        let mut before = None;
+        for (index, &position) in positions.iter().enumerate() {
+            if usize::from(position) >= POSITIONS || before.is_some_and(|b| b >= position) {
+                return Some(index);
+            }
+            before = Some(position);
+        }
+        None
+    }
+
+    #[test]
+    fn the_first_wrong_position_is_the_one_that_is_named() {
+        for_each_seed(200, |seed| {
+            let mut rng = TestRng::new(seed);
+            let len = rng.below(100) as usize;
+            let mut positions: Vec<u16> = (0..len).map(|_| rng.below(1_024) as u16).collect();
+            positions.sort_unstable();
+            positions.dedup();
+            // None wrong, then one or two: an equal or a lower one, and one past the last slot.
+            for _ in 0..3 {
+                let bytes: Vec<[u8; 2]> = positions.iter().map(|p| p.to_le_bytes()).collect();
+                assert_eq!(wrong_position(&bytes), wrong_one_by_one(&positions));
+                let at = rng.below(positions.len().max(1) as u64) as usize;
+                if let Some(position) = positions.get_mut(at) {
+                    *position = rng.below(1_100) as u16;
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn values_of_every_width_are_read_whole() {
+        for (width, value) in [(2, 0xFEDC), (4, 0xFEDC_BA98), (8, 0xFEDC_BA98_7654_3210)] {
+            let mut out = Vec::new();
+            write_patches(&[(3, value), (9, 1)], width, &mut out).unwrap();
+            let parsed = Patches::parse(&out, 2, width).unwrap();
+            assert_eq!(parsed.iter().collect::<Vec<_>>(), [(3, value), (9, 1)]);
+            assert_eq!(parsed.get(3), Some(value));
+        }
     }
 
     #[test]

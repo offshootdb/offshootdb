@@ -445,6 +445,11 @@ fn zero_nulls<T: Copy + Default>(values: &mut [T], width: usize, validity: &Bitm
     // Few rows are null, so only they are visited.
     let words = values.chunks_mut(width * 64).zip(validity.words());
     for (values, &present) in words {
+        if present == 0 {
+            // Nulls often come many together. The bits behind the last row are zero too.
+            values.fill(T::default());
+            continue;
+        }
         let mut absent = !present;
         while absent != 0 {
             let row = absent.trailing_zeros() as usize;
@@ -526,11 +531,8 @@ pub fn decode_or_clear(
     decode: impl FnOnce(&mut ColumnVector) -> Result<()>,
 ) -> Result<()> {
     out.clear();
-    let result = decode(out);
-    if result.is_err() {
-        out.clear();
-    }
-    result
+    // Every batch comes by here, so the result is not moved to be looked at.
+    decode(out).inspect_err(|_| out.clear())
 }
 
 /// A column type of a storage class, for a column that is only used inside this crate.
@@ -553,7 +555,8 @@ pub(super) fn type_of(class: StorageClass) -> ColumnType {
 
 /// One value of an encoding that cannot give one alone, for `decode_one`: its batch is decoded.
 pub(super) fn one_of_batch(encoding: &dyn Encoding, data: &[u8], row: u32) -> Result<Value> {
-    let view = ColumnView::parse_as(data, encoding.id())?;
+    let mut view = ColumnView::empty();
+    view.read_as(data, encoding.id())?;
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(Value::Null);
@@ -589,10 +592,35 @@ pub struct ColumnView<'a> {
 }
 
 impl<'a> ColumnView<'a> {
+    /// A view of no column, to be read into.
+    ///
+    /// Every batch of every column reads one. A view that comes back in a `Result` is copied where it
+    /// is used, in other pieces than it was written in, and a processor waits for each such piece. That
+    /// took longer than all the checks. So a decoder has the view on its own stack from the start.
+    pub(crate) const fn empty() -> ColumnView<'a> {
+        ColumnView {
+            encoding: EncodingId(0),
+            class: StorageClass::Bit,
+            rows: 0,
+            nulls: 0,
+            data: &[],
+            validity: &[],
+            shared: &[],
+            offsets: &[],
+        }
+    }
+
     /// Checks the frame of `data`, which is one column data and nothing else. An unknown
     /// encoding or flag is `NotSupported`; every other impossible value is `Corrupt`, with its
     /// offset in `data`.
     pub fn parse(data: &'a [u8]) -> Result<ColumnView<'a>> {
+        let mut view = ColumnView::empty();
+        view.read(data)?;
+        Ok(view)
+    }
+
+    /// [`ColumnView::parse`] into this view, which is of no use when it fails.
+    pub(crate) fn read(&mut self, data: &'a [u8]) -> Result<()> {
         let short = || corrupt("column data that ends inside its frame", data.len() as u64);
         let prelude: &[u8; PRELUDE_BYTES] = data.first_chunk().ok_or_else(short)?;
         let encoding = EncodingId(u16_at(prelude, 0).ok_or_else(short)?);
@@ -637,7 +665,7 @@ impl<'a> ColumnView<'a> {
         let shared_end = shared_start.checked_add(shared_len).ok_or_else(short)?;
         let shared = data.get(shared_start..shared_end).ok_or_else(short)?;
 
-        let view = ColumnView {
+        *self = ColumnView {
             encoding,
             class,
             rows,
@@ -648,39 +676,53 @@ impl<'a> ColumnView<'a> {
             offsets,
         };
         let mut end = round8(shared_end);
-        if view.offset(0) != end {
+        if self.offset(0) != end {
             return Err(corrupt(
                 "a first batch that does not follow the shared part",
                 table as u64,
             ));
         }
-        for batch in 1..=batches {
-            let next = view.offset(batch);
-            if next < round8(end) || next > data.len() {
-                return Err(corrupt(
-                    "a batch offset that falls or passes the column",
-                    (table + 4 * batch) as u64,
-                ));
-            }
-            end = next;
+        // Every offset without a branch, which wide loops do. One that is wrong is then looked for.
+        let (entries, _) = offsets.as_chunks();
+        let pairs = || entries.iter().zip(entries.iter().skip(1));
+        let wrong = |(before, next): (&[u8; 4], &[u8; 4])| {
+            let before = u64::from(u32::from_le_bytes(*before));
+            let next = u64::from(u32::from_le_bytes(*next));
+            (next < ((before + 7) & !7)) | (next > data.len() as u64)
+        };
+        if pairs().fold(false, |any, pair| any | wrong(pair)) {
+            let batch = pairs().position(wrong).map_or(0, |before| before + 1);
+            return Err(corrupt(
+                "a batch offset that falls or passes the column",
+                (table + 4 * batch) as u64,
+            ));
         }
+        end = self.offset(batches);
         if end != data.len() {
             return Err(corrupt(
                 "a column that does not end with its last batch",
                 (table + 4 * batches) as u64,
             ));
         }
-        Ok(view)
+        Ok(())
     }
 
     /// [`ColumnView::parse`] for the decoder of one encoding: column data of another is
     /// `Corrupt`.
     pub fn parse_as(data: &'a [u8], encoding: EncodingId) -> Result<ColumnView<'a>> {
-        let view = ColumnView::parse(data)?;
-        if view.encoding != encoding {
+        let mut view = ColumnView::empty();
+        view.read_as(data, encoding)?;
+        Ok(view)
+    }
+
+    /// [`ColumnView::parse_as`] into this view, which is of no use when it fails.
+    #[inline]
+    pub(crate) fn read_as(&mut self, data: &'a [u8], encoding: EncodingId) -> Result<()> {
+        self.read(data)?;
+        if self.encoding != encoding {
             return Err(corrupt("column data of another encoding", 0));
         }
-        Ok(view)
+        Ok(())
     }
 
     /// The offset at `index` of the table, which `parse` has checked to hold `batches + 1`.
@@ -734,7 +776,7 @@ impl<'a> ColumnView<'a> {
     }
 
     /// The validity of the rows of one batch, `None` when none of them is null.
-    fn batch_validity(&self, batch: usize) -> Result<Option<Bitmap>> {
+    pub(super) fn batch_validity(&self, batch: usize) -> Result<Option<Bitmap>> {
         if self.nulls == 0 {
             return Ok(None);
         }
@@ -853,19 +895,22 @@ impl<'a> ColumnView<'a> {
 
 /// The unused bits of the last word are zero, and the zero bits among the rows are the nulls.
 fn check_validity(validity: &[u8], rows: usize, nulls: usize) -> Result<()> {
-    let mut present = 0;
-    for (index, &word) in validity.as_chunks().0.iter().enumerate() {
-        let word = u64::from_le_bytes(word);
-        let used = rows.saturating_sub(64 * index).min(64);
-        if used < 64 && word >> used != 0 {
-            return Err(corrupt(
-                "validity bits past the last row",
-                (PRELUDE_BYTES + 8 * index) as u64,
-            ));
-        }
-        present += word.count_ones() as usize;
+    let (words, _) = validity.as_chunks();
+    // Every batch of the block comes here with all its rows, so the words are counted without a
+    // branch, which wide loops do. Only the last one can have bits past the rows.
+    let present: u64 = words
+        .iter()
+        .map(|&word| u64::from(u64::from_le_bytes(word).count_ones()))
+        .sum();
+    let used = rows % 64;
+    let last = words.last().map_or(0, |&word| u64::from_le_bytes(word));
+    if used > 0 && last >> used != 0 {
+        return Err(corrupt(
+            "validity bits past the last row",
+            (PRELUDE_BYTES + 8 * (words.len() - 1)) as u64,
+        ));
     }
-    if rows - present != nulls {
+    if rows as u64 != present + nulls as u64 {
         return Err(corrupt(
             "a validity that does not match the null count",
             PRELUDE_BYTES as u64,
@@ -1202,6 +1247,33 @@ mod tests {
         }
         let falls = parse(&|b| b[216..220].fill(0));
         assert!(matches!(falls, Error::Corrupt { .. }), "{falls}");
+        // The first offset that is wrong is the one that is named, however many follow it.
+        let named = |at: usize, value: u32| {
+            let rows = 20 * BATCH_ROWS;
+            let column = ColumnVector {
+                data: ColumnData::I16(vec![7; rows]),
+                validity: None,
+            };
+            let mut bytes = Vec::new();
+            let mut builder = ColumnBuilder::new(&mut bytes, EncodingId::RAW, &column).unwrap();
+            for _ in 0..builder.batches() {
+                builder.batch().extend([7, 0].repeat(BATCH_ROWS));
+            }
+            builder.finish().unwrap();
+            assert!(ColumnView::parse(&bytes).is_ok());
+            // Without nulls the offsets follow the prelude and the length of the shared part.
+            let entry = PRELUDE_BYTES + 4 + 4 * at;
+            bytes[entry..entry + 4].copy_from_slice(&value.to_le_bytes());
+            match ColumnView::parse(&bytes) {
+                Err(Error::Corrupt { offset, .. }) => (offset as usize - PRELUDE_BYTES - 4) / 4,
+                other => panic!("{other:?}"),
+            }
+        };
+        for at in 1..=20 {
+            assert_eq!(named(at, u32::MAX), at, "past the column");
+            assert_eq!(named(at, 8), at, "below the one before it");
+        }
+        assert_eq!(named(5, 6 * 2_048 + 200), 6, "above the one behind it");
         // Bits past the last row.
         let stray = parse(&|b| b[16 + 8 * 23 + 7] |= 0x80);
         assert!(matches!(stray, Error::Corrupt { .. }), "{stray}");

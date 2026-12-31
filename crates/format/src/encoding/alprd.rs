@@ -174,7 +174,7 @@ fn estimate<T: Float>(sample: &ColumnVector) -> Option<usize> {
 
 /// Column data whose shared part has been checked.
 struct Column<'a> {
-    view: ColumnView<'a>,
+    view: &'a ColumnView<'a>,
     p: u8,
     /// The first `count` are the left parts of the shared part.
     parts: [u16; MAX_ALPRD_LEFT_PARTS],
@@ -183,7 +183,8 @@ struct Column<'a> {
     left_limit: u64,
 }
 
-fn column_of<'a, T: Float>(view: ColumnView<'a>) -> Result<Column<'a>> {
+#[inline(always)]
+fn column_of<'a, T: Float>(view: &'a ColumnView<'a>) -> Result<Column<'a>> {
     let shared = view.shared();
     // The shared part ends where the first batch starts.
     let at = view.batch_offset(0).saturating_sub(round8(shared.len())) as u64;
@@ -286,7 +287,7 @@ impl Column<'_> {
 
     /// Appends the values of one batch to `data`, which is empty.
     fn decode<T: Float>(&self, batch: usize, data: &mut ColumnData) -> Result<()> {
-        let parsed = parse::<T::Lane>(&self.view, batch)?;
+        let parsed = parse::<T::Lane>(self.view, batch)?;
         let at = self.view.batch_offset(batch);
         let rows = self.view.batch_rows(batch).len();
         if let Some(rights) = parsed.rights.only_patches() {
@@ -299,14 +300,14 @@ impl Column<'_> {
         with_slots(|rights: &mut [T::Lane; SLOTS]| {
             parsed.rights.unpack(rights)?;
             // The largest code and every bit of the right parts, so that the loop below is plain.
-            let codes = codes.iter().take(rows);
+            let codes = codes.get(..rows).unwrap_or_default();
             let rights = rights.get(..rows).unwrap_or_default();
-            self.check_code(codes.clone().copied().max().unwrap_or(0), at)?;
+            self.check_code(codes.iter().copied().max().unwrap_or(0), at)?;
             self.check_right(rights.iter().fold(0, |all, r| all | r.to_u64()), at)?;
-            values.extend(codes.zip(rights).map(|(&code, right)| {
-                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
-                T::from_bits(parts.get(place).copied().unwrap_or(0) | right.to_u64())
-            }));
+            T::look_up(parts, codes, values)?;
+            for (value, right) in values.iter_mut().zip(rights) {
+                *value = T::from_bits(value.bits() | right.to_u64());
+            }
             for (position, left) in parsed.exceptions.iter() {
                 self.check_left(left, at)?;
                 // A position past the rows of a short batch is a slot that is not read.
@@ -344,10 +345,8 @@ impl Column<'_> {
             parsed.codes.unpack(&mut codes)?;
             let codes = codes.get(..rows).unwrap_or_default();
             self.check_code(codes.iter().copied().max().unwrap_or(0), at)?;
-            values.extend(codes.iter().map(|&code| {
-                let place = usize::from(code) % MAX_ALPRD_LEFT_PARTS;
-                parts.get(place).copied().unwrap_or(first)
-            }));
+            let parts = self.parts.map(|part| u64::from(part) << self.p);
+            T::look_up(parts, codes, values)?;
         }
         for (position, left) in parsed.exceptions.iter() {
             self.check_left(left, at)?;
@@ -366,7 +365,7 @@ impl Column<'_> {
 
     /// Number `index` of one batch.
     fn decode_at<T: Float>(&self, batch: usize, index: usize) -> Result<T> {
-        let parsed = parse::<T::Lane>(&self.view, batch)?;
+        let parsed = parse::<T::Lane>(self.view, batch)?;
         let at = self.view.batch_offset(batch);
         let code = parsed.codes.get(index)?;
         self.check_code(code, at)?;
@@ -389,7 +388,7 @@ fn not_floats() -> Error {
 }
 
 fn decode_batch_of<T: Float>(
-    view: ColumnView<'_>,
+    view: &ColumnView<'_>,
     batch: usize,
     out: &mut ColumnVector,
 ) -> Result<()> {
@@ -397,7 +396,7 @@ fn decode_batch_of<T: Float>(
     view.finish_batch(batch, out)
 }
 
-fn decode_one_of<T: Float>(view: ColumnView<'_>, row: u32) -> Result<Option<T>> {
+fn decode_one_of<T: Float>(view: &ColumnView<'_>, row: u32) -> Result<Option<T>> {
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(None);
@@ -435,21 +434,23 @@ impl Encoding for AlpRd {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::ALP_RD)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::ALP_RD)?;
             view.check_output(&out.data)?;
             match view.class() {
-                StorageClass::F32 => decode_batch_of::<f32>(view, batch, out),
-                StorageClass::F64 => decode_batch_of::<f64>(view, batch, out),
+                StorageClass::F32 => decode_batch_of::<f32>(&view, batch, out),
+                StorageClass::F64 => decode_batch_of::<f64>(&view, batch, out),
                 _ => Err(not_floats()),
             }
         })
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::ALP_RD)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::ALP_RD)?;
         Ok(match view.class() {
-            StorageClass::F32 => decode_one_of(view, row)?.map_or(Value::Null, Value::F32),
-            StorageClass::F64 => decode_one_of(view, row)?.map_or(Value::Null, Value::F64),
+            StorageClass::F32 => decode_one_of(&view, row)?.map_or(Value::Null, Value::F32),
+            StorageClass::F64 => decode_one_of(&view, row)?.map_or(Value::Null, Value::F64),
             _ => return Err(not_floats()),
         })
     }

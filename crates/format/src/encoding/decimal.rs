@@ -12,6 +12,7 @@ use crate::encoding::column::{
 };
 use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use base::{BATCH_ROWS, ColumnVector, Error, Result, Value};
+use kernels::widen;
 
 /// The bytes of the reference of a batch.
 const REFERENCE: usize = 16;
@@ -86,15 +87,15 @@ pub fn encode(column: &ColumnVector, out: &mut Vec<u8>) -> Result<()> {
 }
 
 /// The frame of the column data of decimals, which has no shared part.
-fn view_of(data: &[u8]) -> Result<ColumnView<'_>> {
-    let view = ColumnView::parse_as(data, EncodingId::FRAME)?;
+fn read_view<'a>(view: &mut ColumnView<'a>, data: &'a [u8]) -> Result<()> {
+    view.read_as(data, EncodingId::FRAME)?;
     if view.class() != StorageClass::I128 {
         return Err(corrupt("a frame of reference of another class", 2));
     }
     if !view.shared().is_empty() {
         return Err(corrupt("a shared part in a frame of reference", 0));
     }
-    Ok(view)
+    Ok(())
 }
 
 /// The reference and the differences of one batch, its length checked.
@@ -125,28 +126,33 @@ fn sum(reference: i128, difference: u64, at: usize) -> Result<i128> {
 /// Fills `out` with one batch; on an error it is left empty.
 pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
     decode_or_clear(out, |out| {
-        let view = view_of(data)?;
+        let mut view = ColumnView::empty();
+        read_view(&mut view, data)?;
         view.check_output(&out.data)?;
         let (reference, packed) = parse(&view, batch)?;
         let rows = view.batch_rows(batch).len();
         let to = as_i128_mut(&mut out.data)?;
         with_slots(|differences: &mut [u64; _]| {
             packed.unpack(differences)?;
-            let differences = differences.iter().take(rows).copied();
+            let differences = differences.get(..rows).unwrap_or_default();
             // At least the largest difference, and found by a loop for wide registers.
-            let bound = differences.clone().fold(0, |bits, d| bits | d);
+            let bound = differences.iter().fold(0, |bits, d| bits | d);
             let reference_64 = i64::try_from(reference).ok();
             if let Some(reference) =
                 reference_64.filter(|reference| reference.checked_add_unsigned(bound).is_some())
             {
-                // Every sum fits 64 bits, which the compiler adds for several rows together.
-                to.extend(differences.map(|d| i128::from(reference.wrapping_add_unsigned(d))));
+                // Every sum fits 64 bits, so several rows are added together.
+                widen::append(reference, differences, to);
                 return Ok(());
             }
             // The largest sum fits, so every sum does.
-            let largest = differences.clone().max().unwrap_or(0);
+            let largest = differences.iter().copied().max().unwrap_or(0);
             sum(reference, largest, view.batch_offset(batch))?;
-            to.extend(differences.map(|d| reference.wrapping_add(i128::from(d))));
+            to.extend(
+                differences
+                    .iter()
+                    .map(|&d| reference.wrapping_add(i128::from(d))),
+            );
             Ok(())
         })?;
         view.finish_batch(batch, out)
@@ -156,14 +162,17 @@ pub fn decode_batch(data: &[u8], batch: usize, out: &mut ColumnVector) -> Result
 /// The reference, and what it is with the largest difference that the width or a patch allows. A null
 /// row holds 0, which is within every precision, so it does not count.
 pub fn bounds(data: &[u8], batch: usize) -> Option<(i128, i128)> {
-    let (reference, differences) = parse(&view_of(data).ok()?, batch).ok()?;
+    let mut view = ColumnView::empty();
+    read_view(&mut view, data).ok()?;
+    let (reference, differences) = parse(&view, batch).ok()?;
     let largest = differences.largest();
     Some((reference, reference.checked_add(largest.into())?))
 }
 
 /// The value of one row as `Decimal` or `Null`.
 pub fn decode_one(data: &[u8], row: u32) -> Result<Value> {
-    let view = view_of(data)?;
+    let mut view = ColumnView::empty();
+    read_view(&mut view, data)?;
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(Value::Null);

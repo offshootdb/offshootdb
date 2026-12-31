@@ -5,10 +5,10 @@
 //! that says no when runs are too short to be worth it.
 
 use crate::block::{EncodingId, corrupt, round8};
-use crate::encoding::bitpack::{exact_length, parse_without_shared, rows_and_nulls};
+use crate::encoding::bitpack::{exact_length, read_without_shared, rows_and_nulls};
 use crate::encoding::column::{
-    ColumnBuilder, StorageClass, batch_ranges, column_len, decode_or_clear, fill_nulls, read_fixed,
-    storage_value, write_fixed,
+    ColumnBuilder, ColumnView, StorageClass, batch_ranges, column_len, decode_or_clear, fill_nulls,
+    read_fixed, storage_value, write_fixed,
 };
 use crate::encoding::{Encoding, takes};
 use base::{ColumnVector, Error, Result, Value};
@@ -78,18 +78,24 @@ impl<'a> Runs<'a> {
         exact_length(at, bytes.len(), batch_len(count, width))?;
         let ends = bytes.get(2..2 + 2 * count).ok_or_else(short)?.as_chunks().0;
         let values = bytes.get(values_at(count)..).ok_or_else(short)?;
-        let mut before = 0;
-        for (run, &end) in ends.iter().enumerate() {
-            let end = usize::from(u16::from_le_bytes(end));
-            if end <= before {
-                return Err(corrupt(
-                    "run ends that do not rise",
-                    (at + 2 + 2 * run) as u64,
-                ));
-            }
-            before = end;
+        let end_of = |end: &[u8; 2]| u16::from_le_bytes(*end);
+        let falls = |(before, end): (&[u8; 2], &[u8; 2])| end_of(end) <= end_of(before);
+        // Each end with the one before it, and the first with 0.
+        let pairs = || std::iter::once(&[0; 2]).chain(ends).zip(ends);
+        // All of them without a branch, which wide loops do. One that is wrong is then looked for.
+        let after_first = ends.iter().zip(ends.iter().skip(1));
+        let wrong = after_first.fold(false, |wrong, pair| wrong | falls(pair));
+        if wrong || ends.first().is_some_and(|first| end_of(first) == 0) {
+            let run = pairs().position(falls).unwrap_or(0);
+            return Err(corrupt(
+                "run ends that do not rise",
+                (at + 2 + 2 * run) as u64,
+            ));
         }
-        if before != rows {
+        if ends
+            .last()
+            .is_none_or(|last| usize::from(end_of(last)) != rows)
+        {
             return Err(corrupt(
                 "runs that do not end with the batch",
                 (at + 2 * count) as u64,
@@ -128,10 +134,22 @@ impl<'a> Runs<'a> {
 
     /// [`Runs::expand`] for a width that is known when this is compiled.
     fn expand_as<const W: usize>(&self, rows: usize) -> Vec<u8> {
-        let mut out: Vec<[u8; W]> = Vec::with_capacity(rows);
+        /// The rows written at once. Most runs are not longer, and then nothing has to be guessed.
+        /// What a step writes past its run, the next run writes again.
+        const STEP: usize = 8;
+        let mut out = vec![[0; W]; rows + STEP];
+        let mut row = 0;
         for (&end, &value) in self.ends.iter().zip(self.values.as_chunks::<W>().0) {
-            out.resize(usize::from(u16::from_le_bytes(end)), value);
+            let end = usize::from(u16::from_le_bytes(end));
+            while row < end {
+                if let Some(step) = out.get_mut(row..).and_then(<[_]>::first_chunk_mut) {
+                    *step = [value; STEP];
+                }
+                row += STEP;
+            }
+            row = end;
         }
+        out.truncate(rows);
         out.into_flattened()
     }
 }
@@ -192,7 +210,8 @@ impl Encoding for RunLength {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = parse_without_shared(data, EncodingId::RUN_LENGTH)?;
+            let mut view = ColumnView::empty();
+            read_without_shared(&mut view, data, EncodingId::RUN_LENGTH)?;
             view.check_output(&out.data)?;
             let width = width_of(view.class())?;
             let bytes = view.batch(batch)?;
@@ -205,7 +224,8 @@ impl Encoding for RunLength {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = parse_without_shared(data, EncodingId::RUN_LENGTH)?;
+        let mut view = ColumnView::empty();
+        read_without_shared(&mut view, data, EncodingId::RUN_LENGTH)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);

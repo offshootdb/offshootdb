@@ -83,15 +83,18 @@ pub fn all() -> &'static [&'static dyn Encoding] {
 
 /// The encoding of an id; `NotSupported` for an id that is not listed.
 pub fn by_id(id: EncodingId) -> Result<&'static dyn Encoding> {
-    ALL.iter()
+    // `ALL` has them in the order of their ids, from 1. A reader asks for every batch it decodes, and
+    // to ask each encoding for its id is a call of a function that the compiler does not know.
+    let place = usize::from(id.0).checked_sub(1);
+    place
+        .and_then(|place| ALL.get(place))
         .copied()
-        .find(|encoding| encoding.id() == id)
         .ok_or(Error::NotSupported("an unknown encoding id"))
 }
 
 /// Whether the id is one of `docs/format.md` 7.
 pub(crate) fn is_listed(id: EncodingId) -> bool {
-    by_id(id).is_ok()
+    (1..=ALL.len()).contains(&usize::from(id.0))
 }
 
 /// Whether one value can be read without decoding its whole batch: not from a zstd frame.

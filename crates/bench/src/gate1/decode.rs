@@ -44,6 +44,7 @@ pub fn measure(run: &DatasetRun<'_>, gathered: &mut Gathered) -> Result<()> {
 /// [`measure`] with the times given, and without asking how the program was built.
 pub fn measure_with(run: &DatasetRun<'_>, gathered: &mut Gathered, timing: &Timing) -> Result<()> {
     gathered.set(TARGET_FEATURES, &target_features());
+    gathered.set("build_flags", BUILD_FLAGS);
     gathered.set(
         "decode_text",
         "our reader checks that text is UTF-8, so Parquet reads text columns as strings, which it \
@@ -83,13 +84,38 @@ pub fn measure_with(run: &DatasetRun<'_>, gathered: &mut Gathered, timing: &Timi
     Ok(())
 }
 
+/// What the compiler was told for this build, as cargo hands it on.
+pub const BUILD_FLAGS: &str = match option_env!("RUSTFLAGS") {
+    Some(flags) => flags,
+    None => "",
+};
+
+/// Where Linux says whether the microcode makes gather instructions slow (INTEL-SA-00828).
+const GATHER: &str = "/sys/devices/system/cpu/vulnerabilities/gather_data_sampling";
+
 /// Refuses a program that was built without AVX2 on a processor that has it. Our kernels choose
 /// AVX2 while they run, and Arrow has only what the build allows.
+///
+/// Refuses one that uses gather instructions on a processor whose microcode makes them slow, too. Ours
+/// use none, and Arrow takes them from the compiler wherever the build allows, so Parquet would be
+/// slower than it can be.
 pub fn equal_instructions() -> Result<()> {
-    check_instructions(processor_has_avx2(), cfg!(target_feature = "avx2"))
+    check_instructions(processor_has_avx2(), cfg!(target_feature = "avx2"))?;
+    let gather = std::fs::read_to_string(GATHER).unwrap_or_default();
+    check_gather(&gather, BUILD_FLAGS)
 }
 
-/// [`equal_instructions`] for a processor and a build that the caller describes.
+/// The part of [`equal_instructions`] about gather, for what Linux says and the flags of a build.
+pub fn check_gather(linux_says: &str, flags: &str) -> Result<()> {
+    if linux_says.starts_with("Mitigation") && !flags.contains("+prefer-no-gather") {
+        return Err(Error::InvalidArgument(
+            "set RUSTFLAGS=\"-C target-cpu=native -C target-feature=+prefer-no-gather\"".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The part of [`equal_instructions`] about AVX2, for a processor and a build that the caller describes.
 pub fn check_instructions(processor_has_avx2: bool, built_with_avx2: bool) -> Result<()> {
     if processor_has_avx2 && !built_with_avx2 {
         return Err(Error::InvalidArgument(

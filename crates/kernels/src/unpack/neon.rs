@@ -27,10 +27,11 @@ mod wide {
     #![allow(unsafe_code)]
 
     use super::super::scalar::{each_row, with_widths};
-    use crate::unpack::VALUES;
+    use crate::unpack::Slots;
     use std::arch::aarch64::*;
+    use std::mem::MaybeUninit;
 
-    type Unpack = unsafe fn(u64, &[u8], &mut [u64; VALUES]);
+    type Unpack = unsafe fn(u64, &[u8], &mut Slots<u64>);
 
     macro_rules! table {
         ($($width:literal)*) => {
@@ -41,7 +42,7 @@ mod wide {
     with_widths!(u64 table);
 
     /// The caller has checked that `width` is at most 64 and the length of `packed`.
-    pub(super) fn dispatch(width: u8, reference: u64, packed: &[u8], out: &mut [u64; VALUES]) {
+    pub(super) fn dispatch(width: u8, reference: u64, packed: &[u8], out: &mut Slots<u64>) {
         let unpack = WIDTHS[usize::from(width)];
         // SAFETY: every aarch64 processor has NEON. `mod.rs` has checked that `packed` holds
         // 128*width bytes, and every access in the functions of the table is bounds-checked.
@@ -55,10 +56,10 @@ mod wide {
     }
 
     #[target_feature(enable = "neon")]
-    fn store(to: &mut [u64; 2], values: uint64x2_t) {
+    fn store(to: &mut [MaybeUninit<u64>; 2], values: uint64x2_t) {
         // SAFETY: the array holds the 16 bytes that are written, and the store takes any
         // alignment.
-        unsafe { vst1q_u64(to.as_mut_ptr(), values) }
+        unsafe { vst1q_u64(to.as_mut_ptr().cast(), values) }
     }
 
     /// Both lanes of `x` shifted left by `by` bits, or right by `-by`, for `by` from -63 to 63.
@@ -75,15 +76,18 @@ mod wide {
     #[target_feature(enable = "neon")]
     fn shift_lanes(x: uint64x2_t, by: i64) -> uint64x2_t {
         let mut lanes = [0; 2];
-        store(&mut lanes, x);
+        // SAFETY: the array holds the 16 bytes that are written.
+        unsafe { vst1q_u64(lanes.as_mut_ptr(), x) };
         let [a, b] = lanes.map(|v: u64| if by < 0 { v >> -by } else { v << by });
         vcombine_u64(vcreate_u64(a), vcreate_u64(b))
     }
 
     #[target_feature(enable = "neon")]
-    fn unpack<const W: usize>(reference: u64, packed: &[u8], out: &mut [u64; VALUES]) {
+    fn unpack<const W: usize>(reference: u64, packed: &[u8], out: &mut Slots<u64>) {
         if W == 0 {
-            out.fill(reference);
+            for slot in out {
+                slot.write(reference);
+            }
             return;
         }
         let (words, _) = packed.as_chunks::<128>();
@@ -99,7 +103,7 @@ mod wide {
     fn row<const W: usize, const R: usize>(
         reference: uint64x2_t,
         words: &[[u8; 128]; W],
-        out: &mut [u64; VALUES],
+        out: &mut Slots<u64>,
     ) {
         if R >= 64 {
             return;

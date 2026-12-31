@@ -70,6 +70,39 @@ fn delta_u64_equals_the_plain_loop() {
     equals_the_plain_loop::<u64>();
 }
 
+/// `lane` turns a signed number back into the lane it came from.
+fn append_gives_the_first_rows<L: Lane>(lane: impl Fn(L::Signed) -> L, first: L::Signed) {
+    let lanes = VALUES / usize::from(L::BITS);
+    let mut rng = TestRng::new(3);
+    let bases: Vec<L> = (0..lanes).map(|_| number(&mut rng)).collect();
+    let deltas: [L; VALUES] = std::array::from_fn(|_| number(&mut rng));
+    let want = reference_undelta(&bases, &deltas);
+    for version in delta::versions() {
+        for rows in [0, 1, 700, VALUES] {
+            // Behind a number that has to stay, in memory of its own each time.
+            let mut out = vec![first];
+            let done = version.append(&bases, &deltas, rows, &mut out);
+            assert_eq!(done, Ok(()));
+            let got: Vec<L> = out.into_iter().map(&lane).collect();
+            assert_eq!(got[0], lane(first), "{}", version.name());
+            assert_eq!(got[1..], want[..rows], "{} {rows} rows", version.name());
+        }
+        let mut out = vec![first];
+        for (bases, rows) in [(&bases[..], VALUES + 1), (&bases[1..], 1)] {
+            let refused = version.append(bases, &deltas, rows, &mut out);
+            assert!(matches!(refused, Err(Error::InvalidArgument(_))));
+        }
+        assert_eq!(out.len(), 1, "{}", version.name());
+    }
+}
+
+#[test]
+fn delta_appends_the_first_rows_and_no_more() {
+    append_gives_the_first_rows::<u16>(i16::cast_unsigned, -7);
+    append_gives_the_first_rows::<u32>(i32::cast_unsigned, -7);
+    append_gives_the_first_rows::<u64>(i64::cast_unsigned, -7);
+}
+
 fn a_wrong_number_of_bases_is_refused<L: Lane>() {
     let lanes = VALUES / usize::from(L::BITS);
     let deltas = [L::default(); VALUES];

@@ -60,7 +60,7 @@ there. It is never sent.
 | setup | `lab/machine/setup.sh`, Rust, sqlite3, DuckDB's command line, reboot | |
 | check-machine | The machine of A12, and fio for 11 minutes after a 200 GB file | `evidence/machine.md` |
 | datasets | Every manifest of `lab/datasets`, downloaded and verified | |
-| build | `bench` with the rivals, `RUSTFLAGS="-C target-cpu=native"` | |
+| build | `bench` with the rivals, `RUSTFLAGS="-C target-cpu=native"`, and `-C target-feature=+prefer-no-gather` where the microcode makes gather slow | |
 | facts | `lab/machine/facts.sh --fio` | `evidence/facts.json` |
 | refusal | `gate1` built without `RUSTFLAGS` must refuse | `evidence/gate1-refusal.txt` |
 | fingerprints-owner | The four generators' fingerprints, on your computer | |

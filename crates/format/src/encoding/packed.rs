@@ -6,6 +6,7 @@
 //! the lower rank. A short batch is first padded with copies of its last number.
 
 use crate::block::{corrupt, offset_by};
+use crate::encoding::bitpack::Integer;
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{Error, Result};
 use kernels::unpack::{self, Lane};
@@ -176,7 +177,8 @@ pub fn write_packed<L: Lane>(values: &[L], with_reference: bool, out: &mut Vec<u
 /// A packed batch that has been checked, over lanes of `L`.
 #[derive(Clone, Copy, Debug)]
 pub struct Packed<'a, L> {
-    width: u8,
+    /// At most 64. A byte among larger fields makes the compiler copy the others in pieces.
+    width: usize,
     /// Zero when there is none.
     reference: L,
     words: &'a [u8],
@@ -188,6 +190,7 @@ impl<'a, L: Lane> Packed<'a, L> {
     /// Reads the packed batch at the start of `bytes`, which may go on behind it. It must have
     /// lanes of `L`, and a reference exactly when `with_reference`, else it is `Corrupt`. Errors
     /// count their offset from the start of the batch.
+    #[inline]
     pub fn parse(bytes: &'a [u8], with_reference: bool) -> Result<Packed<'a, L>> {
         let short = || corrupt("a packed batch past its end", bytes.len() as u64);
         let header: &[u8; HEADER] = bytes.first_chunk().ok_or_else(short)?;
@@ -223,7 +226,7 @@ impl<'a, L: Lane> Packed<'a, L> {
         let patches = Patches::parse(rest, count, usize::from(L::BITS / 8))
             .map_err(|error| offset_by(error, patches_at))?;
         Ok(Packed {
-            width,
+            width: usize::from(width),
             reference: L::from_u64(reference),
             words,
             len: patches_at + patches.encoded_len(),
@@ -237,7 +240,7 @@ impl<'a, L: Lane> Packed<'a, L> {
     }
 
     pub fn width(&self) -> u8 {
-        self.width
+        self.width as u8
     }
 
     pub fn patch_count(&self) -> usize {
@@ -247,7 +250,7 @@ impl<'a, L: Lane> Packed<'a, L> {
     /// The largest number that a batch without a reference can hold: what its width allows, or a
     /// patch.
     pub fn largest(&self) -> u64 {
-        let packed = u64::MAX.checked_shr(64 - u32::from(self.width));
+        let packed = u64::MAX.checked_shr(64 - self.width as u32);
         let patches = self.patches.iter().map(|(_, value)| value);
         patches.fold(packed.unwrap_or(0), u64::max)
     }
@@ -258,11 +261,30 @@ impl<'a, L: Lane> Packed<'a, L> {
     }
 
     /// All 1,024 numbers.
+    #[inline]
     pub fn unpack(&self, out: &mut [L; SLOTS]) -> Result<()> {
-        unpack::unpack(self.width, self.reference, self.words, out)?;
+        unpack::unpack(self.width(), self.reference, self.words, out)?;
         for (position, value) in self.patches.iter() {
             if let Some(number) = out.get_mut(position) {
                 *number = L::from_u64(value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends the first `rows` numbers, as signed ones.
+    #[inline]
+    pub(crate) fn append(&self, rows: usize, out: &mut Vec<L::Signed>) -> Result<()>
+    where
+        L::Signed: Integer<Lane = L>,
+    {
+        let start = out.len();
+        unpack::append(self.width(), self.reference, self.words, rows, out)?;
+        let numbers = out.get_mut(start..).unwrap_or_default();
+        for (position, value) in self.patches.iter() {
+            // A position past the rows of a short batch is a slot that is not read.
+            if let Some(number) = numbers.get_mut(position) {
+                *number = Integer::from_lane(L::from_u64(value));
             }
         }
         Ok(())
@@ -278,7 +300,7 @@ impl<'a, L: Lane> Packed<'a, L> {
         if let Some(value) = self.patches.get(index) {
             return Ok(L::from_u64(value));
         }
-        let width = usize::from(self.width);
+        let width = self.width;
         if width == 0 {
             return Ok(self.reference);
         }

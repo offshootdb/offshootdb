@@ -349,7 +349,8 @@ fn dictionary_of<'a>(view: &ColumnView<'a>) -> Result<&'a [u8]> {
 
 fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
     decode_or_clear(out, |out| {
-        let view = ColumnView::parse_as(data, id)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, id)?;
         view.check_output(&out.data)?;
         let dictionary = dictionary_of(&view)?;
         let mut lengths = [0; SLOTS];
@@ -363,7 +364,8 @@ fn decode_batch(id: EncodingId, data: &[u8], batch: usize, out: &mut ColumnVecto
 
 /// One value, for which its whole batch is expanded.
 fn decode_one(id: EncodingId, data: &[u8], row: u32) -> Result<Value> {
-    let view = ColumnView::parse_as(data, id)?;
+    let mut view = ColumnView::empty();
+    view.read_as(data, id)?;
     let (batch, index) = view.locate(row)?;
     if view.is_null(row as usize) {
         return Ok(Value::Null);

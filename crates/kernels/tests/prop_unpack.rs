@@ -168,3 +168,55 @@ fn unpack_gives_back_what_pack_packed() {
     pack_comes_back::<u32>();
     pack_comes_back::<u64>();
 }
+
+/// `lane` turns a signed number back into the lane it came from.
+fn append_gives_the_first_rows<L: Lane>(lane: impl Fn(L::Signed) -> L, first: L::Signed) {
+    for_each_seed(seeds(), |seed| {
+        let mut rng = TestRng::new(seed);
+        for width in widths::<L>() {
+            let bytes = rng.bytes(unpack::packed_bytes(width));
+            let reference = L::from_u64(rng.next_u64());
+            let want = reference_unpack(width, reference, &bytes);
+            for version in unpack::versions() {
+                for rows in [0, 1, 1 + rng.below(1_022) as usize, VALUES] {
+                    // Behind a number that has to stay, in memory of its own each time.
+                    let mut out = vec![first];
+                    let done = version.append(width, reference, &bytes, rows, &mut out);
+                    assert_eq!(done, Ok(()));
+                    let got: Vec<L> = out.into_iter().map(&lane).collect();
+                    let name = version.name();
+                    assert_eq!(got[0], lane(first), "{name} width {width}");
+                    assert_eq!(got[1..], want[..rows], "{name} width {width}, {rows} rows");
+                }
+            }
+        }
+        for version in unpack::versions() {
+            let mut out = vec![first];
+            let bytes = vec![0; unpack::packed_bytes(L::BITS)];
+            let zero = L::default();
+            assert!(invalid(version.append(
+                1,
+                zero,
+                &bytes,
+                VALUES + 1,
+                &mut out
+            )));
+            assert!(invalid(version.append(
+                L::BITS + 1,
+                zero,
+                &bytes,
+                1,
+                &mut out
+            )));
+            assert!(invalid(version.append(1, zero, &bytes[..127], 1, &mut out)));
+            assert_eq!(out.len(), 1, "{}", version.name());
+        }
+    });
+}
+
+#[test]
+fn unpack_appends_the_first_rows_and_no_more() {
+    append_gives_the_first_rows::<u16>(i16::cast_unsigned, -7);
+    append_gives_the_first_rows::<u32>(i32::cast_unsigned, -7);
+    append_gives_the_first_rows::<u64>(i64::cast_unsigned, -7);
+}

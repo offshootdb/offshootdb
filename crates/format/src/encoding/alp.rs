@@ -8,7 +8,7 @@
 //! [`Float`] and the sample are shared with ALP-RD, encoding 13, and the pairs and the integers of
 //! a batch with the squeezed numbers of cold blocks, encoding 15.
 
-use crate::block::{EncodingId, corrupt, offset_by, round8};
+use crate::block::{EncodingId, MAX_ALPRD_LEFT_PARTS, corrupt, offset_by, round8};
 use crate::encoding::Encoding;
 use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_f32, as_f32_mut, as_f64, as_f64_mut, column_len,
@@ -17,6 +17,7 @@ use crate::encoding::column::{
 use crate::encoding::packed::{Packed, packed_size, with_slots, write_packed};
 use crate::encoding::patch::{Patches, patches_len, write_patches};
 use base::{BATCH_ROWS, ColumnData, ColumnVector, Error, Result, Value};
+use kernels::lookup;
 use kernels::unpack::Lane;
 use std::cmp::Reverse;
 
@@ -127,6 +128,14 @@ pub(crate) trait Float: Copy + 'static {
     /// `(float(d) * F[f]) * G[e]`, the lane read as a signed number: each step rounded to
     /// nearest, two multiplications in this order, never fused.
     fn from_integer(d: Self::Lane, factor: Self, inverse: Self) -> Self;
+
+    /// Appends the float whose bits are `parts[code]` for each code. A code without a part is
+    /// `InvalidArgument`.
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<Self>,
+    ) -> Result<()>;
 }
 
 impl Float for f64 {
@@ -163,8 +172,47 @@ impl Float for f64 {
     }
 
     fn from_integer(d: u64, factor: f64, inverse: f64) -> f64 {
-        d as i64 as f64 * factor * inverse
+        nearest(d) * factor * inverse
     }
+
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<f64>,
+    ) -> Result<()> {
+        lookup::append(&parts.map(u64::to_le_bytes), codes, out)
+    }
+}
+
+/// `d as i64 as f64`.
+#[inline(always)]
+fn nearest(d: u64) -> f64 {
+    if cfg!(all(
+        target_arch = "x86_64",
+        not(target_feature = "avx512dq")
+    )) {
+        by_halves(d)
+    } else {
+        d as i64 as f64
+    }
+}
+
+/// [`nearest`] with whole numbers and additions alone. Before AVX-512 no x86_64 processor converts
+/// several numbers of 64 bits at once, and the compiler then takes them out of the wide registers one
+/// by one.
+///
+/// The halves of `d` go into the lowest bits of two powers of two, which makes a float of each
+/// without rounding. Only their sum is rounded, as the conversion is.
+#[inline(always)]
+fn by_halves(d: u64) -> f64 {
+    /// The bits of 2^52 and of 2^84 + 2^63, and both together. The 2^63 is the sign of `d`, as the
+    /// upper half has its highest bit turned around.
+    const LOW: u64 = 0x4330_0000_0000_0000;
+    const HIGH: u64 = 0x4530_0000_8000_0000;
+    const BOTH: f64 = f64::from_bits(0x4530_0000_8010_0000);
+    let low = f64::from_bits(d & 0xFFFF_FFFF | LOW);
+    let high = f64::from_bits(d >> 32 ^ HIGH);
+    high - BOTH + low
 }
 
 impl Float for f32 {
@@ -201,6 +249,14 @@ impl Float for f32 {
 
     fn from_integer(d: u32, factor: f32, inverse: f32) -> f32 {
         d as i32 as f32 * factor * inverse
+    }
+
+    fn look_up(
+        parts: [u64; MAX_ALPRD_LEFT_PARTS],
+        codes: &[u16],
+        out: &mut Vec<f32>,
+    ) -> Result<()> {
+        lookup::append(&parts.map(|part| (part as u32).to_le_bytes()), codes, out)
     }
 }
 
@@ -430,6 +486,7 @@ struct Parsed<'a, T: Float> {
     exceptions: Patches<'a>,
 }
 
+#[inline]
 fn parse<'a, T: Float>(view: &ColumnView<'a>, batch: usize) -> Result<Parsed<'a, T>> {
     let bytes = view.batch(batch)?;
     let at = view.batch_offset(batch);
@@ -462,10 +519,11 @@ fn parse<'a, T: Float>(view: &ColumnView<'a>, batch: usize) -> Result<Parsed<'a,
 }
 
 /// The frame of ALP column data, which has no shared part.
-fn view_of(data: &[u8]) -> Result<ColumnView<'_>> {
-    let view = ColumnView::parse_as(data, EncodingId::ALP)?;
+#[inline]
+fn read_view<'a>(view: &mut ColumnView<'a>, data: &'a [u8]) -> Result<()> {
+    view.read_as(data, EncodingId::ALP)?;
     if view.shared().is_empty() {
-        Ok(view)
+        Ok(())
     } else {
         Err(corrupt("a shared part in ALP column data", 0))
     }
@@ -535,7 +593,8 @@ impl Encoding for Alp {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = view_of(data)?;
+            let mut view = ColumnView::empty();
+            read_view(&mut view, data)?;
             view.check_output(&out.data)?;
             match view.class() {
                 StorageClass::F32 => decode::<f32>(&view, batch, &mut out.data)?,
@@ -547,7 +606,8 @@ impl Encoding for Alp {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = view_of(data)?;
+        let mut view = ColumnView::empty();
+        read_view(&mut view, data)?;
         let (batch, index) = view.locate(row)?;
         if view.is_null(row as usize) {
             return Ok(Value::Null);
@@ -564,6 +624,33 @@ impl Encoding for Alp {
 mod tests {
     use super::*;
     use base::ColumnType;
+
+    #[test]
+    fn halves_give_the_float_of_the_conversion() {
+        let same = |d: u64| {
+            let want = d as i64 as f64;
+            assert_eq!(by_halves(d).to_bits(), want.to_bits(), "{}", d as i64);
+            assert_eq!(nearest(d).to_bits(), want.to_bits(), "{}", d as i64);
+        };
+        // Around every power of two, on both sides of zero: there the halves carry, and from 2^53 on
+        // a number lies between two floats, or in the middle of them.
+        for power in 0..64 {
+            for near in 0..=2_100u64 {
+                let d = (1u64 << power).wrapping_add(near).wrapping_sub(1_050);
+                same(d);
+                same(d.wrapping_neg());
+            }
+        }
+        // Numbers of every length, with bits all over.
+        let mut d = 0x9E37_79B9_7F4A_7C15u64;
+        for turn in 0..200_000 {
+            d ^= d << 13;
+            d ^= d >> 7;
+            d ^= d << 17;
+            same(d >> (turn % 64));
+            same((d >> (turn % 64)).wrapping_neg());
+        }
+    }
 
     /// The four columns of the table of `docs/format.md` 7.11.
     fn tables_of_the_document() -> [Vec<u64>; 4] {

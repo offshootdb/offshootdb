@@ -1,10 +1,14 @@
-//! The AVX-512 version: 256 bytes at a time by carry-less multiplication.
+//! The AVX-512 version and one of 256 bits: 256 bytes at a time by carry-less multiplication.
 //!
 //! The bytes are one long polynomial. A register of it, times what x to the power of a distance is
-//! modulo the polynomial of the checksum, can be added that distance further on. So four registers
-//! fold the whole input into themselves, then into one, and the CPU's instruction for the checksum
-//! takes the last 16 bytes. See Gopal and others, "Fast CRC Computation for Generic Polynomials
-//! Using PCLMULQDQ Instruction", Intel, 2009.
+//! modulo the polynomial of the checksum, can be added that distance further on. So four registers,
+//! or eight of half the size, fold the whole input into themselves, then into one, and the CPU's
+//! instruction for the checksum takes the last 16 bytes. See Gopal and others, "Fast CRC Computation
+//! for Generic Polynomials Using PCLMULQDQ Instruction", Intel, 2009.
+//!
+//! Both read the input from front to back. The crate reads three parts of it side by side, which is
+//! as fast as 256 bits on AMD's processors while a block is in a cache, and half as fast when it comes
+//! from memory.
 
 use super::Table;
 
@@ -24,16 +28,29 @@ pub(super) fn table() -> Option<Table> {
     None
 }
 
+/// `None` on a machine without VPCLMULQDQ and AVX2.
+pub(super) fn table_256() -> Option<Table> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("vpclmulqdq")
+        && is_x86_feature_detected!("pclmulqdq")
+        && is_x86_feature_detected!("sse4.2")
+    {
+        return Some(Table {
+            name: "avx2",
+            crc32c: avx2::crc32c,
+        });
+    }
+    None
+}
+
+/// Fewer bytes than these go to the crate.
 #[cfg(target_arch = "x86_64")]
-mod avx512 {
-    #![allow(unsafe_code)]
+const FEWEST: usize = 1024;
 
-    use std::arch::x86_64::*;
-
-    const REGISTER: usize = 64;
-    /// Fewer bytes than these go to the crate.
-    const FEWEST: usize = 1024;
-
+/// What moves the two halves of 16 bytes on by a distance.
+#[cfg(target_arch = "x86_64")]
+mod distance {
     /// x to the power of `exponent` modulo the polynomial, its bits in reverse and moved up by one,
     /// which is how the reflected form of the checksum needs it.
     const fn power(exponent: u32) -> i64 {
@@ -51,10 +68,21 @@ mod avx512 {
         [power(bits + 32), power(bits - 32)]
     }
 
-    const BY_2048: [i64; 2] = by(2048);
-    const BY_512: [i64; 2] = by(512);
-    const BY_256: [i64; 2] = by(256);
-    const BY_128: [i64; 2] = by(128);
+    pub(super) const BY_2048: [i64; 2] = by(2048);
+    pub(super) const BY_512: [i64; 2] = by(512);
+    pub(super) const BY_256: [i64; 2] = by(256);
+    pub(super) const BY_128: [i64; 2] = by(128);
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx512 {
+    #![allow(unsafe_code)]
+
+    use super::FEWEST;
+    use super::distance::*;
+    use std::arch::x86_64::*;
+
+    const REGISTER: usize = 64;
 
     pub(super) fn crc32c(seed: u32, bytes: &[u8]) -> u32 {
         if bytes.len() < FEWEST {
@@ -128,6 +156,95 @@ mod avx512 {
             _mm512_extracti32x4_epi32::<3>(all),
         );
         let last = onto_16(first, BY_128, second);
+        let low = _mm_cvtsi128_si64(last).cast_unsigned();
+        let high = _mm_cvtsi128_si64(_mm_unpackhi_epi64(last, last)).cast_unsigned();
+        !(_mm_crc32_u64(_mm_crc32_u64(0, low), high) as u32)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    #![allow(unsafe_code)]
+
+    use super::FEWEST;
+    use super::distance::*;
+    use std::arch::x86_64::*;
+
+    const REGISTER: usize = 32;
+    /// The registers that fold side by side.
+    const REGISTERS: usize = 8;
+
+    pub(super) fn crc32c(seed: u32, bytes: &[u8]) -> u32 {
+        if bytes.len() < FEWEST {
+            return ::crc32c::crc32c_append(seed, bytes);
+        }
+        let (whole, rest) = bytes.as_chunks::<REGISTER>();
+        // SAFETY: `table_256` hands this function out only where it saw all that `fold` needs.
+        let folded = unsafe { fold(seed, whole) };
+        ::crc32c::crc32c_append(folded, rest)
+    }
+
+    #[target_feature(enable = "avx2,vpclmulqdq,pclmulqdq,sse4.2")]
+    #[inline]
+    fn load(bytes: &[u8; REGISTER]) -> __m256i {
+        // SAFETY: the array holds the 32 bytes that are read, and the load takes any alignment.
+        unsafe { _mm256_loadu_si256(bytes.as_ptr().cast()) }
+    }
+
+    /// Twice 16 bytes moved on, and what stands there added.
+    #[target_feature(enable = "avx2,vpclmulqdq,pclmulqdq,sse4.2")]
+    #[inline]
+    fn onto(moved: __m256i, by: __m256i, there: __m256i) -> __m256i {
+        let low = _mm256_clmulepi64_epi128::<0x00>(moved, by);
+        let high = _mm256_clmulepi64_epi128::<0x11>(moved, by);
+        _mm256_xor_si256(_mm256_xor_si256(low, high), there)
+    }
+
+    #[target_feature(enable = "avx2,vpclmulqdq,pclmulqdq,sse4.2")]
+    #[inline]
+    fn both(by: [i64; 2]) -> __m256i {
+        _mm256_set_epi64x(by[1], by[0], by[1], by[0])
+    }
+
+    #[target_feature(enable = "avx2,vpclmulqdq,pclmulqdq,sse4.2")]
+    fn fold(seed: u32, bytes: &[[u8; REGISTER]]) -> u32 {
+        let (eights, rest) = bytes.as_chunks::<REGISTERS>();
+        let mut eights = eights.iter();
+        let Some(first) = eights.next() else {
+            return ::crc32c::crc32c_append(seed, bytes.as_flattened());
+        };
+        let mut held = [_mm256_setzero_si256(); REGISTERS];
+        for (held, bytes) in held.iter_mut().zip(first) {
+            *held = load(bytes);
+        }
+        // The checksum so far counts as a part of the first four bytes.
+        let start = _mm256_set_epi32(0, 0, 0, 0, 0, 0, 0, (!seed).cast_signed());
+        let [first, ..] = &mut held;
+        *first = _mm256_xor_si256(*first, start);
+        let by = both(BY_2048);
+        for next in eights {
+            for (held, next) in held.iter_mut().zip(next) {
+                *held = onto(*held, by, load(next));
+            }
+        }
+        let by = both(BY_256);
+        let [mut all, others @ ..] = held;
+        for next in others {
+            all = onto(all, by, next);
+        }
+        for next in rest {
+            all = onto(all, by, load(next));
+        }
+        let [low, high] = [
+            _mm256_castsi256_si128(all),
+            _mm256_extracti128_si256::<1>(all),
+        ];
+        let by = _mm_set_epi64x(BY_128[1], BY_128[0]);
+        let moved = _mm_xor_si128(
+            _mm_clmulepi64_si128::<0x00>(low, by),
+            _mm_clmulepi64_si128::<0x11>(low, by),
+        );
+        let last = _mm_xor_si128(moved, high);
         let low = _mm_cvtsi128_si64(last).cast_unsigned();
         let high = _mm_cvtsi128_si64(_mm_unpackhi_epi64(last, last)).cast_unsigned();
         !(_mm_crc32_u64(_mm_crc32_u64(0, low), high) as u32)

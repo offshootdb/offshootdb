@@ -11,10 +11,14 @@ mod x86;
 
 use crate::{delta, level};
 use base::{Error, Result};
+use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
 /// The numbers of one packed batch.
 pub const VALUES: usize = 1024;
+
+/// Where a version writes a batch. It writes every place, and reads none before that.
+pub(crate) type Slots<L> = [MaybeUninit<L>; VALUES];
 
 /// The bytes that 1,024 numbers of `width` bits take.
 pub const fn packed_bytes(width: u8) -> usize {
@@ -44,6 +48,8 @@ pub trait Lane:
 {
     /// Its width `T` in bits.
     const BITS: u8;
+    /// The signed integer of the same width.
+    type Signed: Copy + 'static;
     /// The low [`Lane::BITS`] bits of `value`.
     fn from_u64(value: u64) -> Self;
     fn to_u64(self) -> u64;
@@ -51,7 +57,7 @@ pub trait Lane:
 }
 
 macro_rules! lane {
-    ($type:ty, $field:ident) => {
+    ($type:ty, $signed:ty, $field:ident) => {
         impl sealed::Sealed for $type {
             fn unpack_fn(table: &Table, _: Token) -> UnpackFn<$type> {
                 table.$field
@@ -64,6 +70,7 @@ macro_rules! lane {
 
         impl Lane for $type {
             const BITS: u8 = <$type>::BITS as u8;
+            type Signed = $signed;
 
             fn from_u64(value: u64) -> $type {
                 value as $type
@@ -80,13 +87,13 @@ macro_rules! lane {
     };
 }
 
-lane!(u16, u16);
-lane!(u32, u32);
-lane!(u64, u64);
+lane!(u16, i16, u16);
+lane!(u32, i32, u32);
+lane!(u64, i64, u64);
 
 /// The function of one version for one lane type. Its caller has checked that `width` is at most
 /// `T` and that `packed` holds `128 * width` bytes.
-pub(crate) type UnpackFn<L> = fn(width: u8, reference: L, packed: &[u8], out: &mut [L; VALUES]);
+pub(crate) type UnpackFn<L> = fn(width: u8, reference: L, packed: &[u8], out: &mut Slots<L>);
 
 /// One version of the kernel. [`Table::unpack`] checks the arguments, then calls it.
 #[doc(hidden)]
@@ -112,9 +119,67 @@ impl Table {
         out: &mut [L; VALUES],
     ) -> Result<()> {
         check::<L>(width, packed.len())?;
-        L::unpack_fn(self, Token)(width, reference, packed, out);
+        L::unpack_fn(self, Token)(width, reference, packed, slots_of(out));
         Ok(())
     }
+
+    /// [`append`] with this version.
+    pub fn append<L: Lane>(
+        &self,
+        width: u8,
+        reference: L,
+        packed: &[u8],
+        rows: usize,
+        out: &mut Vec<L::Signed>,
+    ) -> Result<()> {
+        check::<L>(width, packed.len())?;
+        append_batch(rows, out, |slots| {
+            L::unpack_fn(self, Token)(width, reference, packed, slots);
+        })
+    }
+}
+
+/// The places of numbers that are there already.
+pub(crate) fn slots_of<L: Lane>(numbers: &mut [L; VALUES]) -> &mut Slots<L> {
+    // SAFETY: a `MaybeUninit` lies in memory as what it holds. No version takes a number away from
+    // a place: each writes numbers and nothing else, as `Slots` says.
+    #[allow(unsafe_code)]
+    unsafe {
+        &mut *std::ptr::from_mut(numbers).cast()
+    }
+}
+
+/// Appends the first `rows` numbers of the batch that `write` writes. More than a batch has is
+/// `InvalidArgument`.
+pub(crate) fn append_batch<L: Lane>(
+    rows: usize,
+    out: &mut Vec<L::Signed>,
+    write: impl FnOnce(&mut Slots<L>),
+) -> Result<()> {
+    const {
+        assert!(
+            size_of::<L>() == size_of::<L::Signed>() && align_of::<L>() == align_of::<L::Signed>()
+        );
+    }
+    if rows > VALUES {
+        return Err(Error::InvalidArgument(format!(
+            "{rows} rows of a batch of {VALUES}"
+        )));
+    }
+    out.reserve(VALUES);
+    let free = out.spare_capacity_mut().as_mut_ptr();
+    // SAFETY: `reserve` made room for a whole batch behind the length, and nothing else reaches that
+    // room while `out` is borrowed here. Both kinds of numbers have the same size and alignment, as
+    // asserted above, and a place may be without a number.
+    #[allow(unsafe_code)]
+    write(unsafe { &mut *free.cast::<Slots<L>>() });
+    // SAFETY: `write` wrote every place, as `Slots` says, `rows` is no more than those, and every
+    // pattern of bits is a number of either kind.
+    #[allow(unsafe_code)]
+    unsafe {
+        out.set_len(out.len() + rows);
+    }
+    Ok(())
 }
 
 /// Unpacks 1,024 numbers of `width` bits each and adds `reference` to every one, wrapping.
@@ -128,6 +193,21 @@ pub fn unpack<L: Lane>(
     out: &mut [L; VALUES],
 ) -> Result<()> {
     active().unpack(width, reference, packed, out)
+}
+
+/// Appends the first `rows` of the numbers that [`unpack`] gives to `out`, as signed ones, so that they
+/// are written once, where they stay.
+///
+/// `out` gets room for a whole batch. More than 1,024 rows are `InvalidArgument`, as is what
+/// [`unpack`] refuses, with nothing appended.
+pub fn append<L: Lane>(
+    width: u8,
+    reference: L,
+    packed: &[u8],
+    rows: usize,
+    out: &mut Vec<L::Signed>,
+) -> Result<()> {
+    active().append(width, reference, packed, rows, out)
 }
 
 /// Packs the low `width` bits of every number into the first `128 * width` bytes of `out`, the
@@ -156,15 +236,23 @@ fn check<L: Lane>(width: u8, len: usize) -> Result<()> {
 /// The versions this machine can run, the plain one first. For tests.
 #[doc(hidden)]
 pub fn versions() -> Vec<Table> {
-    [Some(scalar::table()), x86::table(), neon::table()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        Some(scalar::table()),
+        x86::table(),
+        x86::table_512(),
+        neon::table(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn active() -> &'static Table {
     static ACTIVE: OnceLock<Table> = OnceLock::new();
-    ACTIVE.get_or_init(|| level::choose(scalar::table(), x86::table().or_else(neon::table)))
+    ACTIVE.get_or_init(|| {
+        let wide = x86::table_512().or_else(x86::table).or_else(neon::table);
+        level::choose(scalar::table(), wide)
+    })
 }
 
 #[cfg(test)]

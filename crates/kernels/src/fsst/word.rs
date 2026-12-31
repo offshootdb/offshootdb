@@ -4,9 +4,10 @@
 //! expands it with two loads, a store and an addition. A writer that gives every byte of its text a
 //! symbol has only such chunks. The others go through [`group`].
 //!
-//! The codes of all values are one stream, so where a value ends is no branch of the loop, but for
-//! long values, which [`run`] expands one after the other: a branch for each of them costs less than
-//! noting a place for each of their codes. Nor is an escape a branch: whether a code stands behind
+//! The codes of all values are one stream, so where a value ends is no branch of the loop. The loop
+//! notes where each code starts to write, or for long values only where every eighth does: there are
+//! few ends then, and the lengths in front of an end are added up. `x86.rs` has other loops for such
+//! chunks, and takes the rest from here. Nor is an escape a branch: whether a code stands behind
 //! one is a bit that picks the upper half of the table. In real text up to one code in seven is an
 //! escape, and a branch on each cost more than everything else (`docs/decisions/M03-S12.md`).
 
@@ -15,7 +16,7 @@ use super::{CHUNK, ESCAPE, Ends, Growth, MAX_SYMBOL_BYTES, NO_SYMBOL, Symbols, T
 /// The codes that are read together.
 const GROUP: usize = 8;
 const GROUPS: usize = CHUNK / GROUP;
-/// Values of so many codes each, on average, are expanded one after the other.
+/// From so many codes for each value on, only the places of whole groups are noted.
 const LONG_VALUE: usize = 64;
 /// The highest bit of each byte of a word.
 const HIGH: u64 = 0x8080_8080_8080_8080;
@@ -35,8 +36,52 @@ pub(super) fn expand(
     bytes: &mut Vec<u8>,
     ends: &mut Vec<u32>,
 ) -> bool {
+    let loops = Loops {
+        each: simple::<1>,
+        groups: simple::<GROUP>,
+    };
+    // SAFETY: `simple` asks for nothing but what `Simple` says.
+    #[allow(unsafe_code)]
+    unsafe {
+        expand_by(loops, (symbols, codes, lengths), most, bytes, ends)
+    }
+}
+
+/// Where the codes of a chunk start to write, and behind the last one where that ends.
+pub(super) type Places = [u32; CHUNK + 1];
+
+/// Expands a chunk without an escape from a place of the output on, and gives where it ends.
+///
+/// # Safety
+/// Every code must be below `symbols.dense`, and the output valid for writes of 8 bytes for each code,
+/// from that place on. A version may ask for more, which [`expand_by`] hands on.
+pub(super) type Simple = unsafe fn(&Symbols, &[u8], *mut u8, usize, &mut Places) -> usize;
+
+/// The loops of a version for chunks without an escape.
+#[derive(Clone, Copy)]
+pub(super) struct Loops {
+    /// Notes the place of every code.
+    pub each: Simple,
+    /// Notes the places of the codes 0, 8, 16 and so on, and of the end if it is one of those.
+    pub groups: Simple,
+}
+
+/// [`expand`] with these loops for chunks without an escape.
+///
+/// # Safety
+/// The machine must have what the loops need besides what [`Simple`] says.
+#[allow(unsafe_code)]
+pub(super) unsafe fn expand_by(
+    loops: Loops,
+    (symbols, codes, lengths): (&Symbols, &[u8], &[u32]),
+    most: usize,
+    bytes: &mut Vec<u8>,
+    ends: &mut Vec<u32>,
+) -> bool {
     let before = (bytes.len(), ends.len());
-    if stream(symbols, codes, lengths, most, bytes, ends).is_some() {
+    // SAFETY: the caller vouches for the machine.
+    let done = unsafe { stream(loops, symbols, codes, lengths, most, bytes, ends) };
+    if done.is_some() {
         return true;
     }
     // Damaged, or an escaped 255, which text never holds. The plain loop tells them apart.
@@ -125,61 +170,37 @@ unsafe fn group(
     Some(packed)
 }
 
-/// Expands codes that all have a symbol, and gives where the last one stopped.
+/// [`Simple`] with two loads, a store and an addition for each code. `EVERY` is 1 or [`GROUP`]: which
+/// codes have their places noted.
 ///
 /// # Safety
-/// Every code must be below `symbols.dense`, and `to` valid for writes of 8 bytes for each code,
-/// from `at` on.
+/// As [`Simple`] says, and no more.
 #[allow(unsafe_code)]
-#[inline(always)]
-unsafe fn run(symbols: &Symbols, codes: &[u8], to: *mut u8, mut at: usize) -> usize {
-    let codes = codes.as_ptr_range();
-    let mut from = codes.start;
-    // Not a loop over the slice: the compiler would unroll that one, and a Zen 3 then takes a quarter
-    // longer for each code. No other processor that was tried gains by it.
-    while from < codes.end {
-        // SAFETY: `from` is inside the slice, so the byte can be read, and one behind it is at most
-        // its end.
-        let code = usize::from(unsafe { from.read() });
-        // SAFETY: as above.
-        from = unsafe { from.add(1) };
+unsafe fn simple<const EVERY: usize>(
+    symbols: &Symbols,
+    chunk: &[u8],
+    to: *mut u8,
+    mut at: usize,
+    places: &mut Places,
+) -> usize {
+    let write = |code: u8, at: usize| {
+        let code = usize::from(code);
         let word = symbols.words.get(code).copied().unwrap_or(0);
         // SAFETY: the codes in front of this one moved `at` by at most 8 each, as `Symbols` holds no
         // other length but `NO_SYMBOL`, which no code below `dense` has. So the 8 bytes here are
         // among those the caller vouches for. The write needs no alignment.
         unsafe { to.add(at).cast::<u64>().write_unaligned(word.to_le()) };
-        at = at.wrapping_add(usize::from(symbols.lens.get(code).copied().unwrap_or(0)));
-    }
-    at
-}
-
-/// [`run`] for a chunk. `places` says where each code starts to write,
-/// and behind the last one where that ends. A value that ends in the chunk ends at one of them.
-///
-/// # Safety
-/// Every code must be below `symbols.dense`, and `to` valid for writes of 8 bytes for each code,
-/// from `at` on.
-#[allow(unsafe_code)]
-#[inline(always)]
-unsafe fn simple(
-    symbols: &Symbols,
-    chunk: &[u8],
-    to: *mut u8,
-    mut at: usize,
-    places: &mut [u32; CHUNK + 1],
-) -> usize {
-    let write = |code: u8, at: usize| {
-        // SAFETY: as the caller vouches, and the codes in front of this one wrote at most 8 bytes
-        // each.
-        unsafe { run(symbols, &[code], to, at) }
+        at.wrapping_add(usize::from(symbols.lens.get(code).copied().unwrap_or(0)))
     };
     let (groups, rest) = chunk.as_chunks::<GROUP>();
     let (whole, others) = places.split_at_mut(GROUP * groups.len());
     for (group, places) in groups.iter().zip(whole.as_chunks_mut::<GROUP>().0) {
         // One load for the eight codes, as the loop has two more for each of them.
         let mut codes = u64::from_le_bytes(*group);
-        for place in places {
-            *place = at as u32;
+        for (code, place) in places.iter_mut().enumerate() {
+            if code % EVERY == 0 {
+                *place = at as u32;
+            }
             at = write(codes as u8, at);
             codes >>= 8;
         }
@@ -203,8 +224,13 @@ fn sum(bytes: u64) -> usize {
 
 /// `None` for what [`expand`] has to look at more closely; `bytes` and `ends` may then hold a
 /// part of it.
+///
+/// # Safety
+/// As for [`expand_by`].
+#[allow(unsafe_code)]
 #[inline(never)]
-fn stream(
+unsafe fn stream(
+    loops: Loops,
     symbols: &Symbols,
     codes: &[u8],
     lengths: &[u32],
@@ -230,28 +256,26 @@ fn stream(
         let mut at = bytes.len();
         let highest = chunk.iter().fold(0, |highest, &code| code.max(highest));
         if behind == 0 && highest < symbols.dense {
+            let simple = if long { loops.groups } else { loops.each };
             // SAFETY: the codes are below `dense`, and `reserve` made room for 8 bytes for every
             // code of the chunk. They wrote every byte up to the end without a gap, as each starts
-            // where the one before ends.
-            #[allow(unsafe_code)]
+            // where the one before ends. The caller vouches for what else the loop needs.
             unsafe {
-                if long {
-                    let mut from = 0;
-                    ends.of_chunk(chunk.len(), |here| {
-                        at = run(symbols, chunk.get(from..here)?, to, at);
-                        from = here;
-                        Some(at)
-                    })?;
-                    at = run(symbols, chunk.get(from..)?, to, at);
-                } else {
-                    at = simple(symbols, chunk, to, at, &mut places);
-                }
+                at = simple(symbols, chunk, to, at, &mut places);
                 bytes.set_len(at);
             }
             if at - base > most {
                 return None;
             }
-            if !long {
+            if long {
+                ends.of_chunk(chunk.len(), |here| {
+                    let first = here / GROUP * GROUP;
+                    let before = chunk.get(first..here)?.iter();
+                    let len = |&code| symbols.lens.get(usize::from(code)).copied();
+                    let before = before.filter_map(len).map(usize::from).sum::<usize>();
+                    Some(*places.get(first)? as usize + before)
+                })?;
+            } else {
                 ends.of_chunk(chunk.len(), |here| {
                     places.get(here).map(|&place| place as usize)
                 })?;
@@ -263,7 +287,6 @@ fn stream(
         for (codes, (start, lens)) in whole.iter().zip(&mut kept) {
             // SAFETY: the codes of this chunk in front of the group wrote at most 8 bytes each,
             // and `reserve` made room for 8 bytes for every code of the chunk.
-            #[allow(unsafe_code)]
             let wrote = unsafe { group(symbols, *codes, GROUP, &mut behind, to.add(at)) }?;
             (*start, *lens) = (at, wrote);
             at = at.wrapping_add(sum(wrote));
@@ -276,13 +299,11 @@ fn stream(
         // `behind` stays for the next chunk when nothing is left.
         let mut behind = behind;
         // SAFETY: as above, and only the codes that are left write.
-        #[allow(unsafe_code)]
         let wrote = unsafe { group(symbols, last, rest.len(), &mut behind, to.add(at)) }?;
         (*start, *lens) = (at, wrote);
         at = at.wrapping_add(sum(wrote));
         // SAFETY: the codes wrote every byte up to `at` without a gap, as each starts where the
         // one before ends, and `at` is within the capacity, as above.
-        #[allow(unsafe_code)]
         unsafe {
             bytes.set_len(at);
         }

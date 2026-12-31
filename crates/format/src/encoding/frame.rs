@@ -40,7 +40,8 @@ impl Encoding for Frame {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::FRAME)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::FRAME)?;
             if view.class() == StorageClass::I128 {
                 return decimal::decode_batch(data, batch, out);
             }
@@ -49,7 +50,8 @@ impl Encoding for Frame {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::FRAME)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::FRAME)?;
         if view.class() == StorageClass::I128 {
             return decimal::decode_one(data, row);
         }

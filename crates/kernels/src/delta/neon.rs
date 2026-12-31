@@ -24,7 +24,7 @@ pub(super) fn table() -> Option<Table> {
 mod wide {
     #![allow(unsafe_code)]
 
-    use crate::unpack::VALUES;
+    use crate::unpack::{Slots, VALUES};
     use std::arch::aarch64::*;
     use std::array::from_fn;
 
@@ -33,11 +33,7 @@ mod wide {
     macro_rules! undelta {
         ($type:ident, $register:ty, $n:literal, $load:ident, $store:ident, $add:ident,
          $transpose:ident) => {
-            pub(super) fn $type(
-                bases: &[$type],
-                deltas: &[$type; VALUES],
-                out: &mut [$type; VALUES],
-            ) {
+            pub(super) fn $type(bases: &[$type], deltas: &[$type; VALUES], out: &mut Slots<$type>) {
                 /// `T`, the rows of a lane.
                 const ROWS: usize = <$type>::BITS as usize;
                 /// The registers that hold one row of every lane: 1,024 bits.
@@ -52,7 +48,7 @@ mod wide {
                 }
 
                 #[target_feature(enable = "neon")]
-                fn wide(bases: &[$type], deltas: &[$type; VALUES], out: &mut [$type; VALUES]) {
+                fn wide(bases: &[$type], deltas: &[$type; VALUES], out: &mut Slots<$type>) {
                     let (bases, _) = bases.as_chunks::<$n>();
                     let bases: &[[$type; $n]; GROUPS] = bases
                         .first_chunk()
@@ -74,7 +70,7 @@ mod wide {
                                 let to = &mut out[(lane * ROWS + first) / $n];
                                 // SAFETY: the array holds the 16 bytes that are written, and
                                 // the store takes any alignment.
-                                unsafe { $store(to.as_mut_ptr(), values) };
+                                unsafe { $store(to.as_mut_ptr().cast(), values) };
                             }
                         }
                     }

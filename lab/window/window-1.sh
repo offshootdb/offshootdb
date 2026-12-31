@@ -14,7 +14,17 @@ set -euo pipefail
 # No step of this window compares against an older commit.
 WINDOW_USES_WITH=no
 
-NATIVE='RUSTFLAGS="-C target-cpu=native"'
+# The flags of every build that measures. Where the microcode against Gather Data Sampling makes gather
+# instructions slow, the compiler is told to use none, as Parquet is faster without them there.
+w1_flags() {
+    local file=${LAB_ROOT:-}/sys/devices/system/cpu/vulnerabilities/gather_data_sampling
+    local flags="-C target-cpu=native"
+    if grep -qs '^Mitigation' "$file"; then
+        flags="$flags -C target-feature=+prefer-no-gather"
+    fi
+    echo "$flags"
+}
+NATIVE="RUSTFLAGS=\"$(w1_flags)\""
 
 window_steps() {
     local lab="$NATIVE KEEP_WORK=1 cargo xtask lab"
@@ -52,7 +62,7 @@ window_steps() {
 
 # bench with the rivals, built as the build step built it.
 w1_bench() {
-    RUSTFLAGS="-C target-cpu=native" cargo run --release -q -p bench --features rivals -- "$@"
+    RUSTFLAGS=$(w1_flags) cargo run --release -q -p bench --features rivals -- "$@"
 }
 
 # What setup.sh does not install: Rust, sqlite3 and DuckDB's command line.

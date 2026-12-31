@@ -1,7 +1,7 @@
 //! The plain loops.
 
 use super::Table;
-use crate::unpack::{Lane, VALUES};
+use crate::unpack::{Lane, Slots, VALUES};
 
 pub(super) fn table() -> Table {
     Table {
@@ -12,14 +12,14 @@ pub(super) fn table() -> Table {
     }
 }
 
-fn undelta<L: Lane>(bases: &[L], deltas: &[L; VALUES], out: &mut [L; VALUES]) {
+fn undelta<L: Lane>(bases: &[L], deltas: &[L; VALUES], out: &mut Slots<L>) {
     let t = usize::from(L::BITS);
     let lanes = VALUES / t;
     for ((lane, &base), values) in bases.iter().enumerate().zip(out.chunks_exact_mut(t)) {
         let mut value = base;
         for (row, slot) in values.iter_mut().enumerate() {
             value = value.wrapping_add(deltas[row * lanes + lane]);
-            *slot = value;
+            slot.write(value);
         }
     }
 }

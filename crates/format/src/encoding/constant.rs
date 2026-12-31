@@ -14,7 +14,7 @@ use crate::encoding::column::{
     ColumnBuilder, ColumnView, StorageClass, as_bytes_mut, batch_ranges, column_len,
     decode_or_clear, fill_nulls, read_fixed, storage_value, value_bytes,
 };
-use base::{ColumnData, ColumnVector, Error, Result, Value};
+use base::{Bitmap, ColumnData, ColumnVector, Error, Result, Value, VarBytes};
 use std::ops::Range;
 
 /// The bytes of copies of a value of fixed width that go into a column at once.
@@ -48,6 +48,8 @@ fn fits(
 ) -> bool {
     let bytes = match class.stored_width() {
         Some(width) => rows.len().saturating_mul(width),
+        // Even with a value in every row, so that no row needs a look.
+        None if rows.len().saturating_mul(value_len) <= MAX_BATCH_BYTES => return true,
         None => rows
             .filter(|&row| present(row))
             .count()
@@ -99,6 +101,35 @@ fn push_copies(data: &mut ColumnData, value: &[u8], count: usize, at: usize) -> 
     Ok(())
 }
 
+/// Appends the value once for each of `rows` rows, and an empty one for each that is null. `values` is
+/// empty, and [`fits`] has seen that they are at most 8 MiB together.
+fn push_texts(values: &mut VarBytes, value: &[u8], present: Option<&Bitmap>, rows: usize) {
+    let len = value.len() as u32;
+    let copies = present.map_or(rows, Bitmap::count_present);
+    if len == 0 || copies == 0 {
+        values.offsets.resize(1 + rows, 0);
+        return;
+    }
+    match present {
+        Some(present) if copies < rows => {
+            let mut end = 0;
+            values.offsets.extend((0..rows).map(|row| {
+                end += len * u32::from(present.get(row));
+                end
+            }));
+        }
+        _ => values
+            .offsets
+            .extend((1..=rows as u32).map(|row| row * len)),
+    }
+    match *value {
+        [byte] => values.bytes.resize(copies, byte),
+        _ => values
+            .bytes
+            .extend(std::iter::repeat_n(value, copies).flatten()),
+    }
+}
+
 impl Encoding for Constant {
     fn id(&self) -> EncodingId {
         EncodingId::CONSTANT
@@ -132,7 +163,8 @@ impl Encoding for Constant {
 
     fn decode_batch(&self, data: &[u8], batch: usize, out: &mut ColumnVector) -> Result<()> {
         decode_or_clear(out, |out| {
-            let view = ColumnView::parse_as(data, EncodingId::CONSTANT)?;
+            let mut view = ColumnView::empty();
+            view.read_as(data, EncodingId::CONSTANT)?;
             view.check_output(&out.data)?;
             check_batch(&view, batch)?;
             let value = value_of(&view)?;
@@ -159,10 +191,13 @@ impl Encoding for Constant {
                 }
                 None => {
                     let values = as_bytes_mut(&mut out.data)?;
-                    for row in rows {
-                        let value = value.filter(|_| !view.is_null(row));
-                        values.push(value.unwrap_or_default())?;
-                    }
+                    let present = view.batch_validity(batch)?;
+                    push_texts(
+                        values,
+                        value.unwrap_or_default(),
+                        present.as_ref(),
+                        rows.len(),
+                    );
                 }
             }
             view.finish_batch(batch, out)
@@ -170,7 +205,8 @@ impl Encoding for Constant {
     }
 
     fn decode_one(&self, data: &[u8], row: u32) -> Result<Value> {
-        let view = ColumnView::parse_as(data, EncodingId::CONSTANT)?;
+        let mut view = ColumnView::empty();
+        view.read_as(data, EncodingId::CONSTANT)?;
         let (batch, _) = view.locate(row)?;
         check_batch(&view, batch)?;
         match value_of(&view)? {
@@ -224,6 +260,37 @@ mod tests {
         let bytes = written(&nans);
         assert!(Constant.decode_one(&bytes, 2).unwrap().same_bits(&nan));
         assert_eq!(Constant.decode_one(&bytes, 1), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_text_comes_out_for_every_row_that_has_it() {
+        // Every row, none, and some, over more than one batch and a short one behind it.
+        let present: [fn(usize) -> bool; 4] = [|_| true, |_| false, |r| r % 3 == 0, |r| r == 1_500];
+        for text in ["", "N", "store and forward"] {
+            for present in present {
+                let row = |row| {
+                    if present(row) {
+                        Value::Text(text.into())
+                    } else {
+                        Value::Null
+                    }
+                };
+                let values: Vec<Value> = (0..2_100).map(row).collect();
+                let bytes = written(&column(ColumnType::Text, &values));
+                for (batch, wanted) in values.chunks(1_024).enumerate() {
+                    let mut out = column(ColumnType::Text, &[Value::Text("left over".into())]);
+                    Constant.decode_batch(&bytes, batch, &mut out).unwrap();
+                    // The same as values that are pushed one after the other.
+                    assert_eq!(out.data, column(ColumnType::Text, wanted).data);
+                    let nulls = |out: &ColumnVector| {
+                        (0..wanted.len())
+                            .map(|r| out.is_null(r))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(nulls(&out), nulls(&column(ColumnType::Text, wanted)));
+                }
+            }
+        }
     }
 
     #[test]

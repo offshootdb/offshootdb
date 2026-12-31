@@ -517,6 +517,16 @@ echo 1 >"$FAKE/gate1-code"
 echo "bench: something else" >"$FAKE/gate1-says"
 run w1_step real w1_refusal
 ok "another failure is not the refusal" refused "another reason"
+run w1_step real 'w1_bench list'
+ok "a build may use every instruction" grep -q '\[RUSTFLAGS=-C target-cpu=native\]$' "$FAKE/cargo.log"
+gather=$box/root/sys/devices/system/cpu/vulnerabilities
+mkdir -p "$gather"
+echo "Mitigation: Microcode" >"$gather/gather_data_sampling"
+run w1_step real 'w1_bench list; echo "$NATIVE"'
+ok "but not gather where the microcode makes it slow" \
+    grep -q '\[RUSTFLAGS=-C target-cpu=native -C target-feature=+prefer-no-gather\]$' "$FAKE/cargo.log"
+ok "nor do the steps" says '"-C target-cpu=native -C target-feature=+prefer-no-gather"'
+rm "$gather/gather_data_sampling"
 echo "flags : fpu" >"$box/root/proc/cpuinfo"
 run w1_step rehearsal w1_refusal
 ok "without AVX2 a rehearsal has nothing to refuse" exits 0
